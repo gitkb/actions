@@ -73,6 +73,30 @@ class Observation(unittest.TestCase):
         with self.assertRaises(observe.Unavailable):
             self.compare()
 
+    @patch("observe.time.sleep")
+    def test_recorder_can_finish_after_merge(self, sleep):
+        self.run["conclusion"] = None
+        sleep.side_effect = lambda _: self.run.update(conclusion="success")
+        self.assertEqual(self.compare()[0]["run"], 11)
+        sleep.assert_called_once_with(10)
+
+    @patch("observe.time.sleep")
+    def test_pending_is_bounded_and_distinct_from_missing(self, sleep):
+        self.runs.append(dict(self.run, id=13, conclusion=None))
+        with self.assertRaisesRegex(observe.Unavailable, "pending PR observation.*13"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 2)
+        self.runs.clear()
+        with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("observe.time.sleep")
+    def test_unrelated_pending_run_does_not_delay_comparison(self, sleep):
+        self.runs.append(dict(self.run, id=14, head_sha="0" * 40, conclusion=None))
+        self.assertEqual(self.compare()[0]["run"], 11)
+        sleep.assert_not_called()
+
     def test_fail_closed(self):
         for obj, key, value in [
             (self.pr["head"], "repo", {"full_name": "outside/fork"}),

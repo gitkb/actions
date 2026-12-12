@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from urllib.parse import urlencode
 
 
@@ -75,12 +76,22 @@ def check_commit(commit, parents):
 
 def source_run(repo, workflow, head):
     require(re.fullmatch(r"[\w.-]+\.ya?ml", workflow), "invalid workflow")
-    runs = pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
-                 event="pull_request", head_sha=head)
-    run = one((r for r in runs if r["conclusion"] == "success" and
-               r["head_sha"] == head and r["event"] == "pull_request" and
-               r["path"].partition("@")[0] == ".github/workflows/" + workflow and
-               r["head_repository"]["full_name"] == repo), "no unique successful PR run")
+    # A required gate can finish before its sibling recorder. Poll only in
+    # this diagnostic job and never substitute an older success while waiting.
+    for attempt in range(3):
+        runs = pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
+                     event="pull_request", head_sha=head)
+        matching = [r for r in runs if r["head_sha"] == head and r["event"] == "pull_request"
+                    and r["path"].partition("@")[0] == ".github/workflows/" + workflow
+                    and (r.get("head_repository") or {}).get("full_name") == repo]
+        pending = [int(r["id"]) for r in matching if r["conclusion"] is None]
+        if not pending:
+            break
+        if attempt == 2:
+            raise Unavailable(f"pending PR observation after three checks (run {pending[0]})")
+        time.sleep(10)
+    run = one((r for r in matching if r["conclusion"] == "success"),
+              "no unique successful PR run")
     require(run["run_attempt"] == 1, "rerun")
     return int(run["id"])
 
