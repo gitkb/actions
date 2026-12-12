@@ -1,2 +1,43 @@
 # actions
 Reusable GitHub Actions and workflows for GitKB projects
+
+## Observe repeated CI
+
+`observe-ci` measures how often an ordinary main push repeats a successful
+same-repository PR run. It **never authorizes skipping CI**. It has no verdict
+output and does not download, execute or promote PR artifacts.
+
+Use a separate GitHub-hosted job after the measured jobs. Give it only
+`actions: read`, `contents: read` and `pull-requests: read`. No repository
+secrets are needed. Keep all required jobs independent of the observer.
+Pin the action to a reviewed full commit ID. See the [example](.github/workflows/ci.yml)
+for the event filter and inputs. The example checks out this action for its
+own tests. External callers should invoke the pinned action directly without
+checking out application code.
+
+- Supply the same JSON plan and job map on both events. The map pairs stable
+  IDs with exact, fully qualified GitHub job names, including matrix suffixes.
+- Set `revision` to the immutable revision of the workflow defining the jobs.
+  In a reusable workflow use `job.workflow_sha`. A local caller's
+  `github.workflow_sha` normally changes across a squash and will conservatively
+  report a mismatch. The optional `workflow` is the PR workflow filename.
+- Use the normal event checkout. The observer records the PR event merge SHA,
+  not a measurement of a job's working directory. A checkout override needs
+  separate instrumentation.
+
+### Record v1
+
+The PR job writes a 14-day JSON artifact in the calling repository. Its name
+is `ci-observation-v1-<merge SHA>-<SHA256 of canonical JSON>`. The record binds
+the repository, PR number, run, attempt, tested SHA, ordered base and head,
+tree, workflow revision, plan and job-map digest, and runner labels by lane.
+Canonical JSON uses Python's sorted keys, ASCII escapes and compact separators.
+The main job recomputes the name using GitHub's commit and attempt metadata
+and reports matched lanes, fresh results and runner seconds in its summary.
+Comparison requires a unique successful first attempt and a single push commit.
+Missing commits, mismatches, ambiguity and API errors leave CI running.
+
+Artifact names can be chosen by PR jobs. Matching metadata cannot prove
+provenance, exact tool versions, environment equivalence or artifact availability.
+Treat observations as diagnostics only. Do not use them as a required check.
+Run tests with `python3 -IB -m unittest discover -s observe-ci -v`.

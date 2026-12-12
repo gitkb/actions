@@ -1,0 +1,34 @@
+name: Observe repeated CI
+description: Compare PR and push jobs for measurement only. Never authorizes skipping a job.
+inputs:
+  plan:
+    description: Effective job settings as JSON, without secrets
+    required: true
+  jobs:
+    description: JSON object with pr and main mappings of lane IDs to exact job names
+    required: true
+  revision:
+    description: Immutable workflow revision that defines the jobs
+    required: true
+  workflow:
+    description: PR workflow filename
+    default: ci.yml
+runs:
+  using: composite
+  steps:
+    - id: observe
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PLAN: ${{ inputs.plan }}
+        JOBS: ${{ inputs.jobs }}
+        REVISION: ${{ inputs.revision }}
+        PR_WORKFLOW: ${{ inputs.workflow }}
+      run: python3 -I "$GITHUB_ACTION_PATH/observe.py"
+    - if: steps.observe.outputs.record != ''
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: ${{ steps.observe.outputs.record }}
+        path: ${{ runner.temp }}/ci-observation.json
+        if-no-files-found: error
+        retention-days: 14

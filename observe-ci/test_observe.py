@@ -1,0 +1,102 @@
+import json
+import unittest
+from unittest.mock import patch
+
+import observe
+
+
+class Observation(unittest.TestCase):
+    def setUp(self):
+        self.base, self.head, self.tested, self.main, self.tree = [c * 40 for c in "abcde"]
+        repo = {"full_name": "example/project"}
+        self.pr = dict(number=7, head=dict(repo=repo, sha=self.head),
+                       base=dict(repo=repo, sha=self.base, ref="main"),
+                       merged_at="2026-01-01", merge_commit_sha=self.main)
+        self.event = dict(ref="refs/heads/main", before=self.base, after=self.main,
+                          forced=False, deleted=False, commits=[dict(id=self.main)])
+        self.env = dict(GITHUB_REPOSITORY=repo["full_name"], GITHUB_SHA=self.tested,
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_EVENT_NAME="pull_request",
+                        GITHUB_RUN_ID="11", REVISION="f"*40, PLAN='{"compiler":"1"}',
+                        PR_WORKFLOW="ci.yml", JOBS=json.dumps({
+                            "pr": {"check": "Check", "browser": "Browser"},
+                            "main": {"check": "Push check", "browser": "Push browser"}}))
+        self.run = dict(head_sha=self.head, event="pull_request", id=11, run_attempt=1,
+                        path=".github/workflows/ci.yml", head_repository=repo, conclusion="success")
+        self.commits = {
+            self.tested: dict(parents=[dict(sha=self.base), dict(sha=self.head)], tree=dict(sha=self.tree)),
+            self.main: dict(parents=[dict(sha=self.base)], tree=dict(sha=self.tree)),
+        }
+
+        def job(name):
+            return dict(name=name, conclusion="success", labels=["ubuntu-24.04"],
+                        started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:01:02Z")
+
+        self.jobs = [job("Check"), job("Browser")]
+        self.fresh = [job("Push check"), job("Push browser")]
+        self.records = []
+        self.runs = [self.run]
+        self.pulls = [self.pr]
+        self.mock = patch.object(observe, "api", side_effect=self.api).start()
+        self.addCleanup(patch.stopall)
+        evidence, name, _ = observe.observe(self.env, dict(pull_request=self.pr))
+        self.assertEqual(evidence["tested"], self.tested)
+        self.records.append(dict(name=name, expired=False))
+        self.env.update(GITHUB_SHA=self.main, GITHUB_EVENT_NAME="push", GITHUB_RUN_ID="12")
+
+    def api(self, path):
+        if path.startswith("git/commits/"):
+            return self.commits[path.split("/")[-1]]
+        if path.startswith("commits/"):
+            return self.pulls
+        key, batch = {
+            "actions/workflows/ci.yml/runs": ("workflow_runs", self.runs),
+            "actions/runs/11/artifacts": ("artifacts", self.records),
+            "actions/runs/11/attempts/1/jobs": ("jobs", self.jobs),
+            "actions/runs/12/attempts/1/jobs": ("jobs", self.fresh),
+        }[path.split("?")[0]]
+        return {key: batch, "total_count": len(batch)}
+
+    def compare(self):
+        return observe.observe(self.env, self.event)
+
+    def test_matched_and_discrepancy_visible(self):
+        self.fresh[1]["conclusion"] = "failure"
+        evidence, name, results = self.compare()
+        self.assertEqual(evidence["run"], 11)
+        self.assertFalse(name)
+        self.assertEqual(results, {"check": ("success", 62), "browser": ("failure", 62)})
+
+    def test_fail_closed(self):
+        for obj, key, value in [
+            (self.pr["head"], "repo", {"full_name": "outside/fork"}),
+            (self.pr, "number", 8), (self.event, "forced", True),
+            (self.event, "commits", []), (self.event, "ref", "refs/tags/v1"),
+            (self.env, "GITHUB_RUN_ATTEMPT", "2"), (self.run, "run_attempt", 2),
+            (self.env, "REVISION", "9"*40), (self.env, "PLAN", "{}"),
+            (self.commits[self.main]["tree"], "sha", "9"*40),
+            (self.commits[self.tested]["parents"][0], "sha", "9"*40),
+            (self.jobs[0], "conclusion", "skipped"), (self.jobs[1], "conclusion", "failure"),
+            (self.run, "conclusion", "cancelled"), (self.run, "path", "other.yml"),
+            (self.fresh[0], "labels", ["other"]), (self.records[0], "expired", True),
+            (self.records[0], "name", self.records[0]["name"].replace("v1", "v2")),
+        ]:
+            with self.subTest(key=key, value=value), patch.dict(obj, {key: value}):
+                with self.assertRaises(observe.Unavailable):
+                    self.compare()
+
+    def test_missing_and_ambiguous(self):
+        for batch in [self.pulls, self.runs, self.records, self.jobs, self.fresh]:
+            original = batch.copy()
+            for replacement in [[], original * 2]:
+                batch[:] = replacement
+                with self.assertRaises(observe.Unavailable):
+                    self.compare()
+            batch[:] = original
+
+    def test_page_boundaries(self):
+        self.mock.side_effect = [{"jobs": list(range(100)), "total_count": 101},
+                                 {"jobs": [100], "total_count": 101}]
+        self.assertEqual(observe.pages("jobs", "jobs"), list(range(101)))
+        self.mock.side_effect = [{"jobs": [], "total_count": 1}]
+        with self.assertRaises(observe.Unavailable):
+            observe.pages("jobs", "jobs")

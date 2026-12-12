@@ -1,0 +1,39 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -IB -m unittest discover -s observe-ci -v
+
+  observe:
+    needs: test
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: definition
+        run: echo "revision=$(git rev-parse HEAD:.github/workflows/ci.yml)" >> "$GITHUB_OUTPUT"
+      - uses: ./observe-ci
+        with:
+          plan: '{"command":"python3 -IB -m unittest discover -s observe-ci -v"}'
+          jobs: '{"pr":{"tests":"test"},"main":{"tests":"test"}}'
+          revision: ${{ steps.definition.outputs.revision }}
