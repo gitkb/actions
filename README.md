@@ -22,8 +22,12 @@ checking out application code.
   `github.workflow_sha` normally changes across a squash and will conservatively
   report a mismatch. The optional `workflow` is the PR workflow filename.
   Set `recorder-job` to the full PR job name (default `observe`), including
-  reusable workflow prefixes. Runs without this job or with a skipped recorder
-  are ignored, including unrelated label runs on the same commit.
+  reusable workflow prefixes. A skipped recorder or
+  skipped parent workflow is excluded immediately. An unfinished run with
+  no listed recorder gets the same bounded wait as a pending recorder.
+  Afterward only a confirmed pending recorder can hold up an existing
+  successful observation. Without a successful record, an unlisted recorder
+  is reported separately.
 - Use the normal event checkout. The observer records the PR event merge SHA,
   not a measurement of a job's working directory. A checkout override needs
   separate instrumentation.

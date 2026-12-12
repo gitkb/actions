@@ -74,38 +74,47 @@ def check_commit(commit, parents):
     return sha(commit["tree"]["sha"])
 
 
-def recorder_present(run, name):
-    # Label events can create a workflow run without starting the recorder.
+def recorder_state(run, name):
     jobs = pages(f"actions/runs/{int(run['id'])}/attempts/1/jobs", "jobs")
     recorders = [job for job in jobs if job["name"] == name]
     require(len(recorders) <= 1, "ambiguous recorder job")
     if not recorders:
-        return False
+        # A skipped reusable workflow is listed under its caller's name.
+        if any(job["conclusion"] == "skipped" and name.startswith(job["name"] + " / ")
+               for job in jobs):
+            return "excluded"
+        return "unlisted" if run["conclusion"] is None else "excluded"
     result = recorders[0]["conclusion"]
-    return result == "success" or (result is None and run["conclusion"] is None)
+    if run["conclusion"] is None and result in (None, "success"):
+        return "pending"
+    return "recorded" if result == "success" else "excluded"
 
 
 def source_run(repo, workflow, head, recorder):
     require(re.fullmatch(r"[\w.-]+\.ya?ml", workflow), "invalid workflow")
-    # A required gate can finish before its sibling recorder. Poll only in
-    # this diagnostic job and never substitute an older success while waiting.
+    # A required gate can finish before its sibling recorder. Allow time for
+    # GitHub to list jobs before deciding whether a run can record anything.
     for attempt in range(3):
         runs = pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
                      event="pull_request", head_sha=head)
-        matching = [r for r in runs if r["run_attempt"] == 1
-                    and r["head_sha"] == head and r["event"] == "pull_request"
-                    and r["path"].partition("@")[0] == ".github/workflows/" + workflow
-                    and (r.get("head_repository") or {}).get("full_name") == repo
-                    and r["conclusion"] in (None, "success") and recorder_present(r, recorder)]
-        pending = [int(r["id"]) for r in matching if r["conclusion"] is None]
-        if not pending:
+        states = {"recorded": [], "pending": [], "unlisted": [], "excluded": []}
+        for run in runs:
+            if (run["run_attempt"] == 1 and run["head_sha"] == head
+                    and run["event"] == "pull_request"
+                    and run["path"].partition("@")[0] == ".github/workflows/" + workflow
+                    and (run.get("head_repository") or {}).get("full_name") == repo
+                    and run["conclusion"] in (None, "success")):
+                states[recorder_state(run, recorder)].append(int(run["id"]))
+        if not states["pending"] and not states["unlisted"]:
             break
-        if attempt == 2:
-            raise Unavailable(f"pending PR observation after three checks (run {pending[0]})")
-        time.sleep(10)
-    run = one((r for r in matching if r["conclusion"] == "success"),
-              "no unique successful PR run")
-    return int(run["id"])
+        if attempt < 2:
+            time.sleep(10)
+    if states["pending"]:
+        raise Unavailable(f"pending PR observation after three checks (run {states['pending'][0]})")
+    # A label run with no recorder cannot displace an actual record.
+    if states["unlisted"] and not states["recorded"]:
+        raise Unavailable(f"PR recorder unlisted after three checks (run {states['unlisted'][0]})")
+    return one(states["recorded"], "no unique successful PR run")
 
 
 def observe(env, event):

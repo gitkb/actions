@@ -115,12 +115,42 @@ class Observation(unittest.TestCase):
     def test_unrelated_label_with_same_head_has_no_eligible_recorder(self, sleep):
         for outcome in [None, "success"]:
             self.runs = [self.run, dict(self.run, id=13, conclusion=outcome)]
-            for jobs in [[], [dict(name="gate", conclusion="skipped")],
+            for jobs in [[dict(name="gate", conclusion="skipped")],
                          [dict(name="gate / observe", conclusion="skipped")]]:
                 with self.subTest(outcome=outcome, jobs=jobs):
                     self.extra_jobs = jobs
                     self.assertEqual(self.compare()[0]["run"], 11)
         sleep.assert_not_called()
+
+    @patch("observe.time.sleep")
+    def test_jobs_listed_on_later_poll(self, sleep):
+        original = self.jobs
+        self.jobs = []
+        self.run["conclusion"] = None
+
+        def complete(_):
+            self.jobs = original
+            self.run["conclusion"] = "success"
+
+        sleep.side_effect = complete
+        self.assertEqual(self.compare()[0]["run"], 11)
+        sleep.assert_called_once_with(10)
+
+    @patch("observe.time.sleep")
+    def test_unlisted_run_gets_bounded_grace_without_hiding_actual_record(self, sleep):
+        self.extra_jobs = []
+        extra = dict(self.run, id=13, conclusion=None)
+        self.runs.append(extra)
+        self.assertEqual(self.compare()[0]["run"], 11)
+        self.assertEqual(sleep.call_count, 2)
+        self.runs = [extra]
+        with self.assertRaisesRegex(observe.Unavailable, "unlisted.*13"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 4)
+        extra["conclusion"] = "success"
+        with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 4)
 
     def test_fail_closed(self):
         for obj, key, value in [
