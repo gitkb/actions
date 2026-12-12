@@ -10,6 +10,9 @@ inputs:
   revision:
     description: Immutable workflow revision that defines the jobs
     required: true
+  recorder-job:
+    description: Fully qualified name of the PR job that runs this action
+    default: observe
   workflow:
     description: PR workflow filename
     default: ci.yml
@@ -23,6 +26,7 @@ runs:
         PLAN: ${{ inputs.plan }}
         JOBS: ${{ inputs.jobs }}
         REVISION: ${{ inputs.revision }}
+        RECORDER_JOB: ${{ inputs.recorder-job }}
         PR_WORKFLOW: ${{ inputs.workflow }}
       run: python3 -I "$GITHUB_ACTION_PATH/observe.py"
     - if: steps.observe.outputs.record != ''

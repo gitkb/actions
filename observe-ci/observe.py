@@ -74,7 +74,18 @@ def check_commit(commit, parents):
     return sha(commit["tree"]["sha"])
 
 
-def source_run(repo, workflow, head):
+def recorder_present(run, name):
+    # Label events can create a workflow run without starting the recorder.
+    jobs = pages(f"actions/runs/{int(run['id'])}/attempts/1/jobs", "jobs")
+    recorders = [job for job in jobs if job["name"] == name]
+    require(len(recorders) <= 1, "ambiguous recorder job")
+    if not recorders:
+        return False
+    result = recorders[0]["conclusion"]
+    return result == "success" or (result is None and run["conclusion"] is None)
+
+
+def source_run(repo, workflow, head, recorder):
     require(re.fullmatch(r"[\w.-]+\.ya?ml", workflow), "invalid workflow")
     # A required gate can finish before its sibling recorder. Poll only in
     # this diagnostic job and never substitute an older success while waiting.
@@ -84,7 +95,8 @@ def source_run(repo, workflow, head):
         matching = [r for r in runs if r["run_attempt"] == 1
                     and r["head_sha"] == head and r["event"] == "pull_request"
                     and r["path"].partition("@")[0] == ".github/workflows/" + workflow
-                    and (r.get("head_repository") or {}).get("full_name") == repo]
+                    and (r.get("head_repository") or {}).get("full_name") == repo
+                    and r["conclusion"] in (None, "success") and recorder_present(r, recorder)]
         pending = [int(r["id"]) for r in matching if r["conclusion"] is None]
         if not pending:
             break
@@ -118,7 +130,7 @@ def observe(env, event):
             and pr["base"]["ref"] == "main", "fork or different base")
     head = sha(pr["head"]["sha"])
     if not recording:
-        source = source_run(repo, env["PR_WORKFLOW"], head)
+        source = source_run(repo, env["PR_WORKFLOW"], head, env["RECORDER_JOB"])
         records = pages(f"actions/runs/{source}/artifacts", "artifacts")
         record = one((a for a in records if a["name"].startswith("ci-observation-")
                       and not a["expired"]), "missing or ambiguous record")

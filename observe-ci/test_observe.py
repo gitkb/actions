@@ -17,7 +17,7 @@ class Observation(unittest.TestCase):
         self.env = dict(GITHUB_REPOSITORY=repo["full_name"], GITHUB_SHA=self.tested,
                         GITHUB_RUN_ATTEMPT="1", GITHUB_EVENT_NAME="pull_request",
                         GITHUB_RUN_ID="11", REVISION="f"*40, PLAN='{"compiler":"1"}',
-                        PR_WORKFLOW="ci.yml", JOBS=json.dumps({
+                        PR_WORKFLOW="ci.yml", RECORDER_JOB="gate / observe", JOBS=json.dumps({
                             "pr": {"check": "Check", "browser": "Browser"},
                             "main": {"check": "Push check", "browser": "Push browser"}}))
         self.run = dict(head_sha=self.head, event="pull_request", id=11, run_attempt=1,
@@ -31,7 +31,8 @@ class Observation(unittest.TestCase):
             return dict(name=name, conclusion="success", labels=["ubuntu-24.04"],
                         started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:01:02Z")
 
-        self.jobs = [job("Check"), job("Browser")]
+        self.jobs = [job("Check"), job("Browser"), job("gate / observe")]
+        self.extra_jobs = [dict(name="gate / observe", conclusion=None)]
         self.fresh = [job("Push check"), job("Push browser")]
         self.records = []
         self.runs = [self.run]
@@ -52,6 +53,7 @@ class Observation(unittest.TestCase):
             "actions/workflows/ci.yml/runs": ("workflow_runs", self.runs),
             "actions/runs/11/artifacts": ("artifacts", self.records),
             "actions/runs/11/attempts/1/jobs": ("jobs", self.jobs),
+            "actions/runs/13/attempts/1/jobs": ("jobs", self.extra_jobs),
             "actions/runs/12/attempts/1/jobs": ("jobs", self.fresh),
         }[path.split("?")[0]]
         return {key: batch, "total_count": len(batch)}
@@ -107,6 +109,17 @@ class Observation(unittest.TestCase):
                 self.runs = [rerun]
                 with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
                     self.compare()
+        sleep.assert_not_called()
+
+    @patch("observe.time.sleep")
+    def test_unrelated_label_with_same_head_has_no_eligible_recorder(self, sleep):
+        for outcome in [None, "success"]:
+            self.runs = [self.run, dict(self.run, id=13, conclusion=outcome)]
+            for jobs in [[], [dict(name="gate", conclusion="skipped")],
+                         [dict(name="gate / observe", conclusion="skipped")]]:
+                with self.subTest(outcome=outcome, jobs=jobs):
+                    self.extra_jobs = jobs
+                    self.assertEqual(self.compare()[0]["run"], 11)
         sleep.assert_not_called()
 
     def test_fail_closed(self):
