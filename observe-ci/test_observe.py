@@ -66,6 +66,13 @@ class Observation(unittest.TestCase):
         self.assertFalse(name)
         self.assertEqual(results, {"check": ("success", 62), "browser": ("failure", 62)})
 
+    def test_workflow_path_with_ref(self):
+        self.run["path"] = ".github/workflows/ci.yml@refs/heads/main"
+        self.assertEqual(self.compare()[0]["run"], 11)
+        self.run["path"] = ".github/workflows/other.yml@main"
+        with self.assertRaises(observe.Unavailable):
+            self.compare()
+
     def test_fail_closed(self):
         for obj, key, value in [
             (self.pr["head"], "repo", {"full_name": "outside/fork"}),

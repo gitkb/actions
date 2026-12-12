@@ -79,7 +79,7 @@ def source_run(repo, workflow, head):
                  event="pull_request", head_sha=head)
     run = one((r for r in runs if r["conclusion"] == "success" and
                r["head_sha"] == head and r["event"] == "pull_request" and
-               r["path"] == ".github/workflows/" + workflow and
+               r["path"].partition("@")[0] == ".github/workflows/" + workflow and
                r["head_repository"]["full_name"] == repo), "no unique successful PR run")
     require(run["run_attempt"] == 1, "rerun")
     return int(run["id"])
