@@ -97,6 +97,18 @@ class Observation(unittest.TestCase):
         self.assertEqual(self.compare()[0]["run"], 11)
         sleep.assert_not_called()
 
+    @patch("observe.time.sleep")
+    def test_reruns_neither_delay_nor_compete_with_first_attempt(self, sleep):
+        for outcome in [None, "success"]:
+            with self.subTest(outcome=outcome):
+                rerun = dict(self.run, id=17, run_attempt=2, conclusion=outcome)
+                self.runs = [rerun, self.run]
+                self.assertEqual(self.compare()[0]["run"], 11)
+                self.runs = [rerun]
+                with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
+                    self.compare()
+        sleep.assert_not_called()
+
     def test_fail_closed(self):
         for obj, key, value in [
             (self.pr["head"], "repo", {"full_name": "outside/fork"}),

@@ -81,7 +81,8 @@ def source_run(repo, workflow, head):
     for attempt in range(3):
         runs = pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
                      event="pull_request", head_sha=head)
-        matching = [r for r in runs if r["head_sha"] == head and r["event"] == "pull_request"
+        matching = [r for r in runs if r["run_attempt"] == 1
+                    and r["head_sha"] == head and r["event"] == "pull_request"
                     and r["path"].partition("@")[0] == ".github/workflows/" + workflow
                     and (r.get("head_repository") or {}).get("full_name") == repo]
         pending = [int(r["id"]) for r in matching if r["conclusion"] is None]
@@ -92,7 +93,6 @@ def source_run(repo, workflow, head):
         time.sleep(10)
     run = one((r for r in matching if r["conclusion"] == "success"),
               "no unique successful PR run")
-    require(run["run_attempt"] == 1, "rerun")
     return int(run["id"])
 
 
