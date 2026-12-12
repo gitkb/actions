@@ -1,0 +1,202 @@
+import json
+import unittest
+from unittest.mock import patch
+
+import observe
+
+
+class Observation(unittest.TestCase):
+    def setUp(self):
+        self.base, self.head, self.tested, self.main, self.tree = [c * 40 for c in "abcde"]
+        repo = {"full_name": "example/project"}
+        self.pr = dict(number=7, head=dict(repo=repo, sha=self.head),
+                       base=dict(repo=repo, sha=self.base, ref="main"),
+                       merged_at="2026-01-01", merge_commit_sha=self.main)
+        self.event = dict(ref="refs/heads/main", before=self.base, after=self.main,
+                          forced=False, deleted=False, commits=[dict(id=self.main)])
+        self.env = dict(GITHUB_REPOSITORY=repo["full_name"], GITHUB_SHA=self.tested,
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_EVENT_NAME="pull_request",
+                        GITHUB_RUN_ID="11", REVISION="f"*40, PLAN='{"compiler":"1"}',
+                        PR_WORKFLOW="ci.yml", RECORDER_JOB="gate / observe", JOBS=json.dumps({
+                            "pr": {"check": "Check", "browser": "Browser"},
+                            "main": {"check": "Push check", "browser": "Push browser"}}))
+        self.run = dict(head_sha=self.head, event="pull_request", id=11, run_attempt=1,
+                        path=".github/workflows/ci.yml", head_repository=repo, conclusion="success")
+        self.commits = {
+            self.tested: dict(parents=[dict(sha=self.base), dict(sha=self.head)], tree=dict(sha=self.tree)),
+            self.main: dict(parents=[dict(sha=self.base)], tree=dict(sha=self.tree)),
+        }
+
+        def job(name):
+            return dict(name=name, conclusion="success", labels=["ubuntu-24.04"],
+                        started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:01:02Z")
+
+        self.jobs = [job("Check"), job("Browser"), job("gate / observe")]
+        self.extra_jobs = [dict(name="gate / observe", conclusion=None)]
+        self.fresh = [job("Push check"), job("Push browser")]
+        self.extra_records = []
+        self.records = []
+        self.runs = [self.run]
+        self.pulls = [self.pr]
+        self.mock = patch.object(observe, "api", side_effect=self.api).start()
+        self.addCleanup(patch.stopall)
+        evidence, name, _ = observe.observe(self.env, dict(pull_request=self.pr))
+        self.assertEqual(evidence["tested"], self.tested)
+        self.records.append(dict(name=name, expired=False))
+        self.env.update(GITHUB_SHA=self.main, GITHUB_EVENT_NAME="push", GITHUB_RUN_ID="12")
+
+    def api(self, path):
+        if path.startswith("git/commits/"):
+            return self.commits[path.split("/")[-1]]
+        if path.startswith("commits/"):
+            return self.pulls
+        key, batch = {
+            "actions/workflows/ci.yml/runs": ("workflow_runs", self.runs),
+            "actions/runs/13/artifacts": ("artifacts", self.extra_records),
+            "actions/runs/11/artifacts": ("artifacts", self.records),
+            "actions/runs/11/attempts/1/jobs": ("jobs", self.jobs),
+            "actions/runs/13/attempts/1/jobs": ("jobs", self.extra_jobs),
+            "actions/runs/12/attempts/1/jobs": ("jobs", self.fresh),
+        }[path.split("?")[0]]
+        return {key: batch, "total_count": len(batch)}
+
+    def compare(self):
+        return observe.observe(self.env, self.event)
+
+    def test_matched_and_discrepancy_visible(self):
+        self.fresh[1]["conclusion"] = "failure"
+        evidence, name, results = self.compare()
+        self.assertEqual(evidence["run"], 11)
+        self.assertFalse(name)
+        self.assertEqual(results, {"check": ("success", 62), "browser": ("failure", 62)})
+
+    def test_workflow_path_with_ref(self):
+        self.run["path"] = ".github/workflows/ci.yml@refs/heads/main"
+        self.assertEqual(self.compare()[0]["run"], 11)
+        self.run["path"] = ".github/workflows/other.yml@main"
+        with self.assertRaises(observe.Unavailable):
+            self.compare()
+
+    @patch("observe.time.sleep")
+    def test_recorder_can_finish_after_merge(self, sleep):
+        self.run["conclusion"] = None
+        sleep.side_effect = lambda _: self.run.update(conclusion="success")
+        self.assertEqual(self.compare()[0]["run"], 11)
+        sleep.assert_called_once_with(10)
+
+    @patch("observe.time.sleep")
+    def test_pending_is_bounded_and_distinct_from_missing(self, sleep):
+        self.runs.append(dict(self.run, id=13, conclusion=None))
+        with self.assertRaisesRegex(observe.Unavailable, "pending PR observation.*13"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 2)
+        self.runs.clear()
+        with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("observe.time.sleep")
+    def test_unrelated_pending_run_does_not_delay_comparison(self, sleep):
+        self.runs.append(dict(self.run, id=14, head_sha="0" * 40, conclusion=None))
+        self.assertEqual(self.compare()[0]["run"], 11)
+        sleep.assert_not_called()
+
+    @patch("observe.time.sleep")
+    def test_reruns_neither_delay_nor_compete_with_first_attempt(self, sleep):
+        for outcome in [None, "success"]:
+            with self.subTest(outcome=outcome):
+                rerun = dict(self.run, id=17, run_attempt=2, conclusion=outcome)
+                self.runs = [rerun, self.run]
+                self.assertEqual(self.compare()[0]["run"], 11)
+                self.runs = [rerun]
+                with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
+                    self.compare()
+        sleep.assert_not_called()
+
+    @patch("observe.time.sleep")
+    def test_unrelated_label_with_same_head_has_no_eligible_recorder(self, sleep):
+        for outcome in [None, "success"]:
+            self.runs = [self.run, dict(self.run, id=13, conclusion=outcome)]
+            for jobs in [[dict(name="gate", conclusion="skipped")],
+                         [dict(name="gate / observe", conclusion="skipped")]]:
+                with self.subTest(outcome=outcome, jobs=jobs):
+                    self.extra_jobs = jobs
+                    self.assertEqual(self.compare()[0]["run"], 11)
+        sleep.assert_not_called()
+
+    @patch("observe.time.sleep")
+    def test_jobs_listed_on_later_poll(self, sleep):
+        original = self.jobs
+        self.jobs = []
+        self.run["conclusion"] = None
+
+        def complete(_):
+            self.jobs = original
+            self.run["conclusion"] = "success"
+
+        sleep.side_effect = complete
+        self.assertEqual(self.compare()[0]["run"], 11)
+        sleep.assert_called_once_with(10)
+
+    @patch("observe.time.sleep")
+    def test_unlisted_run_gets_bounded_grace_without_hiding_actual_record(self, sleep):
+        self.extra_jobs = []
+        extra = dict(self.run, id=13, conclusion=None)
+        self.runs.append(extra)
+        self.assertEqual(self.compare()[0]["run"], 11)
+        self.assertEqual(sleep.call_count, 2)
+        self.runs = [extra]
+        with self.assertRaisesRegex(observe.Unavailable, "unlisted.*13"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 4)
+        extra["conclusion"] = "success"
+        with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
+            self.compare()
+        self.assertEqual(sleep.call_count, 4)
+
+    def test_successful_recorder_without_live_record_is_not_a_candidate(self):
+        self.runs.insert(0, dict(self.run, id=13))
+        self.extra_jobs = self.jobs
+        for records in [[], [dict(name="other", expired=False)],
+                        [dict(self.records[0], expired=True)]]:
+            with self.subTest(records=records):
+                self.extra_records = records
+                self.assertEqual(self.compare()[0]["run"], 11)
+        self.extra_records = self.records
+        with self.assertRaisesRegex(observe.Unavailable, "no unique"):
+            self.compare()
+
+    def test_fail_closed(self):
+        for obj, key, value in [
+            (self.pr["head"], "repo", {"full_name": "outside/fork"}),
+            (self.pr, "number", 8), (self.event, "forced", True),
+            (self.event, "commits", []), (self.event, "ref", "refs/tags/v1"),
+            (self.env, "GITHUB_RUN_ATTEMPT", "2"), (self.run, "run_attempt", 2),
+            (self.env, "REVISION", "9"*40), (self.env, "PLAN", "{}"),
+            (self.commits[self.main]["tree"], "sha", "9"*40),
+            (self.commits[self.tested]["parents"][0], "sha", "9"*40),
+            (self.jobs[0], "conclusion", "skipped"), (self.jobs[1], "conclusion", "failure"),
+            (self.run, "conclusion", "cancelled"), (self.run, "path", "other.yml"),
+            (self.fresh[0], "labels", ["other"]), (self.records[0], "expired", True),
+            (self.records[0], "name", self.records[0]["name"].replace("v1", "v2")),
+        ]:
+            with self.subTest(key=key, value=value), patch.dict(obj, {key: value}):
+                with self.assertRaises(observe.Unavailable):
+                    self.compare()
+
+    def test_missing_and_ambiguous(self):
+        for batch in [self.pulls, self.runs, self.records, self.jobs, self.fresh]:
+            original = batch.copy()
+            for replacement in [[], original * 2]:
+                batch[:] = replacement
+                with self.assertRaises(observe.Unavailable):
+                    self.compare()
+            batch[:] = original
+
+    def test_page_boundaries(self):
+        self.mock.side_effect = [{"jobs": list(range(100)), "total_count": 101},
+                                 {"jobs": [100], "total_count": 101}]
+        self.assertEqual(observe.pages("jobs", "jobs"), list(range(101)))
+        self.mock.side_effect = [{"jobs": [], "total_count": 1}]
+        with self.assertRaises(observe.Unavailable):
+            observe.pages("jobs", "jobs")
