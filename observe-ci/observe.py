@@ -87,17 +87,17 @@ def recorder_state(run, name):
     result = recorders[0]["conclusion"]
     if run["conclusion"] is None and result in (None, "success"):
         return "pending"
-    return "recorded" if result == "success" else "excluded"
+    return "completed" if result == "success" else "excluded"
 
 
-def source_run(repo, workflow, head, recorder):
+def source_record(repo, workflow, head, recorder):
     require(re.fullmatch(r"[\w.-]+\.ya?ml", workflow), "invalid workflow")
     # A required gate can finish before its sibling recorder. Allow time for
     # GitHub to list jobs before deciding whether a run can record anything.
     for attempt in range(3):
         runs = pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
                      event="pull_request", head_sha=head)
-        states = {"recorded": [], "pending": [], "unlisted": [], "excluded": []}
+        states = {"completed": [], "pending": [], "unlisted": [], "excluded": []}
         for run in runs:
             if (run["run_attempt"] == 1 and run["head_sha"] == head
                     and run["event"] == "pull_request"
@@ -111,10 +111,16 @@ def source_run(repo, workflow, head, recorder):
             time.sleep(10)
     if states["pending"]:
         raise Unavailable(f"pending PR observation after three checks (run {states['pending'][0]})")
-    # A label run with no recorder cannot displace an actual record.
-    if states["unlisted"] and not states["recorded"]:
+    # A diagnostic can succeed without writing a record. Count observations,
+    # not job conclusions. Ambiguity across or within runs remains ineligible.
+    candidates = []
+    for source in states["completed"]:
+        records = pages(f"actions/runs/{source}/artifacts", "artifacts")
+        candidates.extend((source, a) for a in records
+                          if a["name"].startswith("ci-observation-") and not a["expired"])
+    if states["unlisted"] and not candidates:
         raise Unavailable(f"PR recorder unlisted after three checks (run {states['unlisted'][0]})")
-    return one(states["recorded"], "no unique successful PR run")
+    return one(candidates, "no unique successful PR run with a live observation")
 
 
 def observe(env, event):
@@ -139,10 +145,7 @@ def observe(env, event):
             and pr["base"]["ref"] == "main", "fork or different base")
     head = sha(pr["head"]["sha"])
     if not recording:
-        source = source_run(repo, env["PR_WORKFLOW"], head, env["RECORDER_JOB"])
-        records = pages(f"actions/runs/{source}/artifacts", "artifacts")
-        record = one((a for a in records if a["name"].startswith("ci-observation-")
-                      and not a["expired"]), "missing or ambiguous record")
+        source, record = source_record(repo, env["PR_WORKFLOW"], head, env["RECORDER_JOB"])
         match = re.fullmatch(r"ci-observation-v1-([0-9a-f]{40})-([0-9a-f]{64})", record["name"])
         require(match, "unknown record version or format")
         tested = match[1]

@@ -41,7 +41,8 @@ tree, workflow revision, plan and job-map digest, and runner labels by lane.
 Canonical JSON uses Python's sorted keys, ASCII escapes and compact separators.
 The main job recomputes the name using GitHub's commit and attempt metadata
 and reports matched lanes, fresh results and runner seconds in its summary.
-Comparison requires a unique successful first attempt and a single push commit.
+Comparison requires a single push commit and exactly one unexpired observation
+from successful first attempts. Successful jobs without a record do not count.
 If a matching PR run is unfinished, the diagnostic checks up to three times
 at ten-second intervals. Remaining pending runs are reported separately from
 missing records. Missing commits, mismatches, ambiguity and API errors leave CI running.

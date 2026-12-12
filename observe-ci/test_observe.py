@@ -34,6 +34,7 @@ class Observation(unittest.TestCase):
         self.jobs = [job("Check"), job("Browser"), job("gate / observe")]
         self.extra_jobs = [dict(name="gate / observe", conclusion=None)]
         self.fresh = [job("Push check"), job("Push browser")]
+        self.extra_records = []
         self.records = []
         self.runs = [self.run]
         self.pulls = [self.pr]
@@ -51,6 +52,7 @@ class Observation(unittest.TestCase):
             return self.pulls
         key, batch = {
             "actions/workflows/ci.yml/runs": ("workflow_runs", self.runs),
+            "actions/runs/13/artifacts": ("artifacts", self.extra_records),
             "actions/runs/11/artifacts": ("artifacts", self.records),
             "actions/runs/11/attempts/1/jobs": ("jobs", self.jobs),
             "actions/runs/13/attempts/1/jobs": ("jobs", self.extra_jobs),
@@ -151,6 +153,18 @@ class Observation(unittest.TestCase):
         with self.assertRaisesRegex(observe.Unavailable, "no unique successful PR run"):
             self.compare()
         self.assertEqual(sleep.call_count, 4)
+
+    def test_successful_recorder_without_live_record_is_not_a_candidate(self):
+        self.runs.insert(0, dict(self.run, id=13))
+        self.extra_jobs = self.jobs
+        for records in [[], [dict(name="other", expired=False)],
+                        [dict(self.records[0], expired=True)]]:
+            with self.subTest(records=records):
+                self.extra_records = records
+                self.assertEqual(self.compare()[0]["run"], 11)
+        self.extra_records = self.records
+        with self.assertRaisesRegex(observe.Unavailable, "no unique"):
+            self.compare()
 
     def test_fail_closed(self):
         for obj, key, value in [

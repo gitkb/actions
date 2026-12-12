@@ -20,7 +20,7 @@ jobs:
     if: >-
       !cancelled() &&
       ((github.event_name == 'push' && (needs.test.result == 'success' || needs.test.result == 'failure')) ||
-       (github.event_name == 'pull_request' && needs.test.result == 'success' &&
+       (github.event_name == 'pull_request' && github.base_ref == 'main' && needs.test.result == 'success' &&
         github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 3
