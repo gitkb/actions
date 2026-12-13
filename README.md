@@ -59,7 +59,12 @@ After checkout, use `gitkb/actions/pnpm-install@<reviewed commit SHA>` with
 pnpm-lock.yaml. The action uses the repository's registry configuration and
 does a frozen install without restoring a dependency cache.
 
-For GitHub Packages, grant the job only the necessary read permissions and
-pass `github.token` as `node-auth-token` if the project's .npmrc references
-`NODE_AUTH_TOKEN`. Install scripts can read this value during installation.
-The action does not export it to later steps. Never supply write credentials.
+This action accepts no registry credentials. It runs project configuration
+and lifecycle scripts. Use a clean runner and keep tokens out of the job
+environment, checkout and package manager configuration.
+
+For private dependencies, have the caller populate the pnpm store first.
+Use a trusted checkout and trusted install-time code for any authenticated
+operation. Bind reads to an explicitly approved HTTPS registry in a temporary
+workflow-owned user configuration. Remove the configuration and credentials
+before checking out PR code or calling this action.

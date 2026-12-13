@@ -26,9 +26,9 @@ jobs:
       - uses: ./pnpm-install
         with:
           node-version: '22'
-          node-auth-token: fixture
       - run: |
           test -z "${NODE_AUTH_TOKEN:-}"
+          node -e "require('node:assert')(require('is-number')(42))"
           test "$(pnpm --version)" = 9.15.9
           node -e "require('node:assert').match(process.version, /^v22[.]/)"
 

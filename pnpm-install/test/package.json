@@ -3,6 +3,9 @@
   "private": true,
   "packageManager": "pnpm@9.15.9",
   "scripts": {
-    "postinstall": "node -e \"require('node:assert').strictEqual(process.env.NODE_AUTH_TOKEN, 'fixture')\""
+    "postinstall": "node -e \"require('node:assert').strictEqual(process.env.NODE_AUTH_TOKEN, undefined)\""
+  },
+  "dependencies": {
+    "is-number": "7.0.0"
   }
 }
