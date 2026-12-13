@@ -76,3 +76,14 @@ Use the same absolute directory in both steps, for example
 checkout and outside `~/setup-pnpm`. Setup can replace that directory and
 change the default store location. See the [offline smoke test](.github/workflows/ci.yml)
 for a prefetch followed by a frozen install using only the shared store.
+
+The smoke test covers pnpm 9.15.9 and a public dependency. For pnpm 11,
+a populated store alone cannot guarantee a credential-free install.
+When lockfile verification applies, verify the **same trusted lockfile**
+under the same verification policy before removing credentials, and retain
+the verification record as well as the store. A PR that changes the lockfile,
+even by removing a public dependency, can invalidate that record. pnpm may
+then request authenticated registry metadata for a remaining private tarball.
+A base-only prefetch cannot guarantee success for such PRs. If verification
+requires fresh authentication, stop and use a trusted update process. Keep
+credentials out of PR execution and leave integrity checks enabled.
