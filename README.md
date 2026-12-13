@@ -70,7 +70,8 @@ workflow-owned user configuration. Remove the configuration and credentials
 before checking out PR code or calling this action.
 
 Use the same exact pnpm version for both phases. Set `npm_config_store_dir`
-to the same absolute directory in each step, for example
+for pnpm 9 and 10, or `pnpm_config_store_dir` for [pnpm 11](https://github.com/pnpm/pnpm/releases/tag/v11.0.0).
+Use the same absolute directory in both steps, for example
 `${{ runner.temp }}/pnpm-store` on the same runner. Keep it outside the
 checkout and outside `~/setup-pnpm`. Setup can replace that directory and
 change the default store location. See the [offline smoke test](.github/workflows/ci.yml)
