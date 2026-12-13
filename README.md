@@ -51,3 +51,15 @@ Artifact names can be chosen by PR jobs. Matching metadata cannot prove
 provenance, exact tool versions, environment equivalence or artifact availability.
 Treat observations as diagnostics only. Do not use them as a required check.
 Run tests with `python3 -IB -m unittest discover -s observe-ci -v`.
+
+## Install locked pnpm dependencies
+
+After checkout, use `gitkb/actions/pnpm-install@<reviewed commit SHA>` with
+`node-version`. Set `packageManager` in the project's package.json and commit
+pnpm-lock.yaml. The action uses the repository's registry configuration and
+does a frozen install without restoring a dependency cache.
+
+For GitHub Packages, grant the job only the necessary read permissions and
+pass `github.token` as `node-auth-token` if the project's .npmrc references
+`NODE_AUTH_TOKEN`. Install scripts can read this value during installation.
+The action does not export it to later steps. Never supply write credentials.

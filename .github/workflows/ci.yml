@@ -15,6 +15,23 @@ jobs:
           persist-credentials: false
       - run: python3 -IB -m unittest discover -s observe-ci -v
 
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cp pnpm-install/test/{package.json,pnpm-lock.yaml} .
+      - uses: ./pnpm-install
+        with:
+          node-version: '22'
+          node-auth-token: fixture
+      - run: |
+          test -z "${NODE_AUTH_TOKEN:-}"
+          test "$(pnpm --version)" = 9.15.9
+          node -e "require('node:assert').match(process.version, /^v22[.]/)"
+
   observe:
     needs: test
     if: >-
