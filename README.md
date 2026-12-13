@@ -51,3 +51,39 @@ Artifact names can be chosen by PR jobs. Matching metadata cannot prove
 provenance, exact tool versions, environment equivalence or artifact availability.
 Treat observations as diagnostics only. Do not use them as a required check.
 Run tests with `python3 -IB -m unittest discover -s observe-ci -v`.
+
+## Install locked pnpm dependencies
+
+After checkout, use `gitkb/actions/pnpm-install@<reviewed commit SHA>` with
+`node-version`. Set `packageManager` in the project's package.json and commit
+pnpm-lock.yaml. The action uses the repository's registry configuration and
+does a frozen install without restoring a dependency cache.
+
+This action accepts no registry credentials. It runs project configuration
+and lifecycle scripts. Use a clean runner and keep tokens out of the job
+environment, checkout and package manager configuration.
+
+For private dependencies, have the caller populate the pnpm store first.
+Use a trusted checkout and trusted install-time code for any authenticated
+operation. Bind reads to an explicitly approved HTTPS registry in a temporary
+workflow-owned user configuration. Remove the configuration and credentials
+before checking out PR code or calling this action.
+
+Use the same exact pnpm version for both phases. Set `npm_config_store_dir`
+for pnpm 9 and 10, or `pnpm_config_store_dir` for [pnpm 11](https://github.com/pnpm/pnpm/releases/tag/v11.0.0).
+Use the same absolute directory in both steps, for example
+`${{ runner.temp }}/pnpm-store` on the same runner. Keep it outside the
+checkout and outside `~/setup-pnpm`. Setup can replace that directory and
+change the default store location. See the [offline smoke test](.github/workflows/ci.yml)
+for a prefetch followed by a frozen install using only the shared store.
+
+The smoke test covers pnpm 9.15.9 and a public dependency. For pnpm 11,
+a populated store alone cannot guarantee a credential-free install.
+When lockfile verification applies, verify the **same trusted lockfile**
+under the same verification policy before removing credentials, and retain
+the verification record as well as the store. A PR that changes the lockfile,
+even by removing a public dependency, can invalidate that record. pnpm may
+then request authenticated registry metadata for a remaining private tarball.
+A base-only prefetch cannot guarantee success for such PRs. If verification
+requires fresh authentication, stop and use a trusted update process. Keep
+credentials out of PR execution and leave integrity checks enabled.

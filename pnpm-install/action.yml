@@ -1,0 +1,24 @@
+name: Install locked pnpm dependencies
+description: Set up the project's pnpm and Node, then install from the frozen lockfile
+inputs:
+  node-version:
+    description: Node.js version to use
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Require an explicit Node version
+      shell: bash
+      env:
+        NODE_VERSION: ${{ inputs.node-version }}
+      run: |
+        if [[ ! "$NODE_VERSION" =~ [^[:space:]] ]]; then
+          echo "::error::pnpm-install requires a non-empty node-version input"
+          exit 1
+        fi
+    - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+    - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+    - shell: bash
+      run: pnpm install --frozen-lockfile

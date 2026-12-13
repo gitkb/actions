@@ -15,6 +15,44 @@ jobs:
           persist-credentials: false
       - run: python3 -IB -m unittest discover -s observe-ci -v
 
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
+        with:
+          node-version: '22'
+      - name: Prefetch the fixture into a separate store
+        working-directory: pnpm-install/test
+        env: &store
+          npm_config_store_dir: ${{ runner.temp }}/pnpm-store
+        run: corepack pnpm@9.15.9 fetch --ignore-scripts
+      - run: |
+          cp pnpm-install/test/{package.json,pnpm-lock.yaml} .
+          echo 'offline=true' > .npmrc
+      - name: Reject blank Node version before setup
+        id: blank
+        continue-on-error: true
+        uses: ./pnpm-install
+        env: *store
+        with:
+          node-version: '  '
+      - env:
+          OUTCOME: ${{ steps.blank.outcome }}
+        run: test "$OUTCOME" = failure
+      - uses: ./pnpm-install
+        env: *store
+        with:
+          node-version: '22'
+      - run: |
+          test -z "${NODE_AUTH_TOKEN:-}"
+          node -e "require('node:assert')(require('is-number')(42))"
+          test "$(pnpm --version)" = 9.15.9
+          node -e "require('node:assert').match(process.version, /^v22[.]/)"
+
   observe:
     needs: test
     if: >-
