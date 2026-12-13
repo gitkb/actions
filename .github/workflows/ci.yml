@@ -22,8 +22,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: cp pnpm-install/test/{package.json,pnpm-lock.yaml} .
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
+        with:
+          node-version: '22'
+      - name: Prefetch the fixture into a separate store
+        working-directory: pnpm-install/test
+        env:
+          npm_config_store_dir: ${{ runner.temp }}/pnpm-store
+        run: corepack pnpm@9.15.9 fetch --ignore-scripts
+      - run: |
+          cp pnpm-install/test/{package.json,pnpm-lock.yaml} .
+          echo 'offline=true' > .npmrc
+      - name: Reject blank Node version before setup
+        id: blank
+        continue-on-error: true
+        uses: ./pnpm-install
+        with:
+          node-version: '  '
+      - env:
+          OUTCOME: ${{ steps.blank.outcome }}
+        run: test "$OUTCOME" = failure
       - uses: ./pnpm-install
+        env:
+          npm_config_store_dir: ${{ runner.temp }}/pnpm-store
         with:
           node-version: '22'
       - run: |

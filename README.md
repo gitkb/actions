@@ -68,3 +68,10 @@ Use a trusted checkout and trusted install-time code for any authenticated
 operation. Bind reads to an explicitly approved HTTPS registry in a temporary
 workflow-owned user configuration. Remove the configuration and credentials
 before checking out PR code or calling this action.
+
+Use the same exact pnpm version for both phases. Set `npm_config_store_dir`
+to the same absolute directory in each step, for example
+`${{ runner.temp }}/pnpm-store` on the same runner. Keep it outside the
+checkout and outside `~/setup-pnpm`. Setup can replace that directory and
+change the default store location. See the [offline smoke test](.github/workflows/ci.yml)
+for a prefetch followed by a frozen install using only the shared store.
