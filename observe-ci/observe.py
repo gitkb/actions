@@ -136,8 +136,13 @@ def source_record(repo, workflow, head, recorder):
     candidates = []
     for source in states["completed"]:
         records = pages(f"actions/runs/{source}/artifacts", "artifacts")
-        candidates.extend((source, a) for a in records
-                          if a["name"].startswith("ci-observation-") and a["expired"] is False)
+        for artifact in records:
+            require(isinstance(artifact, dict) and isinstance(artifact.get("name"), str)
+                    and artifact["name"].strip(), "incomplete artifact list")
+            if artifact["name"].startswith("ci-observation-"):
+                require(type(artifact.get("expired")) is bool, "unknown observation expiry")
+                if not artifact["expired"]:
+                    candidates.append((source, artifact))
     if states["unlisted"] and not candidates:
         raise Unavailable(f"PR recorder unlisted after three checks (run {states['unlisted'][0]})")
     return one(candidates, "no unique successful PR run with a live observation")

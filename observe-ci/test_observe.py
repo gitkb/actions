@@ -456,3 +456,16 @@ class Observation(unittest.TestCase):
                 with patch.dict(self.records[0], name=changed):
                     with self.assertRaisesRegex(observe.Unavailable, "source identity"):
                         self.strict()
+
+    def test_unknown_expiry_cannot_hide_a_second_live_record(self):
+        self.strict_fixture()
+        self.runs.insert(0, dict(self.run, id=13))
+        self.extra_jobs = self.jobs
+        for expiry in [{}, {"expired": None}, {"expired": 0}, {"expired": 1}, {"expired": "false"}]:
+            self.extra_records = [dict(name="ci-observation-other", **expiry)]
+            with self.subTest(expiry=expiry), self.assertRaisesRegex(observe.Unavailable, "unknown observation expiry"):
+                self.strict()
+        for record in [{}, {"name": None}, {"name": ""}]:
+            self.extra_records = [record]
+            with self.assertRaisesRegex(observe.Unavailable, "incomplete artifact list"):
+                self.strict()
