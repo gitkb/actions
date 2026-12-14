@@ -96,7 +96,7 @@ def recorder_state(run, name):
     return "completed" if result == "success" else "excluded"
 
 
-def source_record(repo, workflow, head, recorder, strict=False):
+def source_record(repo, workflow, head, recorder):
     require(re.fullmatch(r"[\w.-]+\.ya?ml", workflow), "invalid workflow")
     # A required gate can finish before its sibling recorder. Allow time for
     # GitHub to list jobs before deciding whether a run can record anything.
@@ -117,9 +117,6 @@ def source_record(repo, workflow, head, recorder, strict=False):
             time.sleep(10)
     if states["pending"]:
         raise Unavailable(f"pending PR observation after three checks (run {states['pending'][0]})")
-    if strict:
-        require(not states["unlisted"] and len(states["completed"]) == 1,
-                "no unique completed recorder")
     # A diagnostic can succeed without writing a record. Count observations,
     # not job conclusions. Ambiguity across or within runs remains ineligible.
     candidates = []
@@ -170,6 +167,10 @@ def reviewed_caller(caller, commits):
                 blob["sha"] == sha(caller["blob"]), "caller differs from reviewed policy")
 
 
+def ordered(numbers):
+    return all(type(n) is int and n > 0 for n in numbers) and numbers == sorted(set(numbers))
+
+
 def confirm_source(run, evidence, recorder):
     """GitHub can drop the PR list after merge. Never infer a PR from head SHA."""
     number, source = evidence["pr"], evidence["run"]
@@ -200,7 +201,7 @@ def confirm_source(run, evidence, recorder):
                  "missing or ambiguous source PR measurement")
     expected = f"CI source v1 {source} refs/pull/{number}/merge {evidence['tested']}"
     require(check["status"] == "completed" and check["conclusion"] == "success" and
-            check["number"] < marker["number"] and
+            ordered([check["number"], marker["number"]]) and
             marker["name"] == expected and marker["status"] == "completed" and
             marker["conclusion"] == "success", "unconfirmed source PR association")
 
@@ -225,7 +226,7 @@ def fingerprint(job, run_id, head, checkout, policy, lane):
     require(match and match[1] == checkout, "checkout or measurement format mismatch")
     order = [step(name) for name in (policy["checkout"], "Measure CI inputs", marker,
                                      policy["install"], policy["commands"][lane])]
-    require(all(type(n) is int and n > 0 for n in order) and order == sorted(set(order)),
+    require(ordered(order),
             "unexpected execution order")
     return match[2]
 
@@ -291,7 +292,7 @@ def observe(env, event, reasons=None):
             and pr["base"]["ref"] == "main", "fork or different base")
     head = sha(pr["head"]["sha"])
     if not recording:
-        source, record = source_record(repo, env["PR_WORKFLOW"], head, env["RECORDER_JOB"], bool(env.get("POLICY")))
+        source, record = source_record(repo, env["PR_WORKFLOW"], head, env["RECORDER_JOB"])
         match = re.fullmatch(r"ci-observation-v1-([0-9a-f]{40})-([0-9a-f]{64})", record["name"])
         require(match, "unknown record version or format")
         tested = match[1]

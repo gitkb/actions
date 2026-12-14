@@ -360,6 +360,8 @@ class Observation(unittest.TestCase):
         for obj, key, value in [
             (self.jobs[-1], "steps", []), (self.jobs[-1], "steps", [check, marker, marker]),
             (check, "conclusion", "failure"), (check, "number", 3),
+            (check, "number", True), (check, "number", 0), (marker, "number", 1),
+            (marker, "number", 2.0), (marker, "number", "2"),
             (self.jobs[-1], "run_id", 12), (marker, "conclusion", "skipped"),
             (marker, "name", marker["name"].replace("pull/7", "pull/8")),
             (self.run, "pull_requests", [dict(link, number=9)])
@@ -367,3 +369,19 @@ class Observation(unittest.TestCase):
             with self.subTest(key=key), patch.dict(obj, {key: value}):
                 with self.assertRaises(observe.Unavailable):
                     self.strict()
+
+        check["number"], marker["number"] = "10", "2"
+        with self.assertRaises(observe.Unavailable):
+            self.strict()
+
+    def test_policy_counts_live_records_only(self):
+        self.strict_fixture()
+        self.runs.insert(0, dict(self.run, id=13))
+        self.extra_jobs = self.jobs
+        for records in [[], [dict(name="other", expired=False)],
+                        [dict(self.records[0], expired=True)]]:
+            self.extra_records = records
+            self.assertIn("agree", self.strict()["check"])
+        self.extra_records = self.records
+        with self.assertRaisesRegex(observe.Unavailable, "no unique"):
+            self.strict()
