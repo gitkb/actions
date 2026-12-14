@@ -200,3 +200,85 @@ class Observation(unittest.TestCase):
         self.mock.side_effect = [{"jobs": [], "total_count": 1}]
         with self.assertRaises(observe.Unavailable):
             observe.pages("jobs", "jobs")
+
+    def strict_fixture(self):
+        repo = self.pr["head"]["repo"]
+        self.pr.update(commits=1, merged_at="2026-01-01T00:10:00Z")
+        path = "example/shared/.github/workflows/tests.yml"
+        self.run.update(repository=repo, status="completed", updated_at="2026-01-01T00:09:59Z",
+                        referenced_workflows=[dict(path=path+"@stable", sha=self.env["REVISION"])])
+        self.push = dict(self.run, id=12, path=".github/workflows/main.yml",
+                         head_sha=self.main, head_branch="main", event="push",
+                         status="in_progress", conclusion=None)
+        self.policy = dict(version=1, repository=repo["full_name"], runner="ubuntu-24.04",
+                           plan=self.compare()[0]["plan"], checkout="Checkout", install="Install",
+                           commands=dict(check="Test", browser="Browser"))
+        responses = {"pulls/7": self.pr, "actions/runs/11": self.run, "actions/runs/12": self.push}
+        for side, run, commits in [("pr", self.run, [self.base, self.head, self.tested]),
+                                    ("main", self.push, [self.base, self.main])]:
+            self.policy[side] = dict(path=run["path"], blob="1"*40, workflows=[path])
+            for ref in commits:
+                responses[f"contents/{run['path']}?ref={ref}"] = dict(
+                    type="file", path=run["path"], sha="1"*40)
+        self.responses = responses
+        self.mock.side_effect = lambda path: responses[path] if path in responses else self.api(path)
+        for jobs, run, checkout in [(self.jobs, self.run, self.tested), (self.fresh, self.push, self.main)]:
+            for job, command in zip(jobs, ["Test", "Browser"]):
+                names = ["Checkout", "Measure CI inputs", f"CI inputs v1 {checkout} " + "2"*64,
+                         "Install", command]
+                job.update(run_id=run["id"], run_attempt=1, head_sha=run["head_sha"],
+                           status="completed", steps=[
+                               dict(name=name, status="completed", conclusion="success", number=i)
+                               for i, name in enumerate(names, 1)])
+
+    def strict(self):
+        self.env["POLICY"] = json.dumps(self.policy)
+        reasons = {}
+        observe.observe(self.env, self.event, reasons)
+        return reasons
+
+    def test_reviewed_source(self):
+        self.strict_fixture()
+        self.assertEqual(self.strict(), dict.fromkeys(["browser", "check"],
+                                                       "checkout and measured inputs agree"))
+        for field in ("head_sha", "run_attempt", "run_id", "status"):
+            with patch.dict(self.jobs[0], {field: None}):
+                self.assertIn("incomplete", self.strict()["check"])
+
+    def test_reviewed_identity_and_policy(self):
+        self.strict_fixture()
+        for obj, key, value in [
+            (self.policy, "version", 2), (self.policy, "plan", "0"*64),
+            (self.policy, "commands", {"check": "Test"}), (self.pr, "commits", 2),
+            (self.run, "updated_at", "2026-01-01T00:11:00Z"),
+            (self.push, "head_sha", self.head), (self.push, "event", "workflow_dispatch"),
+            (self.push, "run_attempt", 2), (self.push, "path", "other"),
+            (self.push, "referenced_workflows", []),
+            (self.run, "referenced_workflows", self.run["referenced_workflows"]*2),
+            (self.run["referenced_workflows"][0], "sha", "1"*40),
+        ]:
+            with self.subTest(key=key), patch.dict(obj, {key: value}):
+                with self.assertRaises(observe.Unavailable):
+                    self.strict()
+        for key, blob in self.responses.items():
+            if key.startswith("contents/"):
+                with patch.dict(blob, sha="0"*40), self.assertRaises(observe.Unavailable):
+                    self.strict()
+
+    def test_measurements_are_per_job(self):
+        self.strict_fixture()
+        job = self.fresh[0]
+        steps = job["steps"]
+        marker = steps[2]
+        for obj, key, value in [
+            (job, "steps", steps[1:]), (job, "steps", steps + [marker]),
+            (marker, "name", "CI inputs v1 " + self.tested + " " + "2"*64),
+            (marker, "name", marker["name"][:-1]+"3"), (marker, "number", 7),
+            (marker, "name", "CI inputs v2 unknown"), (steps[1], "conclusion", "skipped"),
+            (steps[-1], "conclusion", "cancelled"), (job, "conclusion", "failure"),
+            (self.policy["commands"], "check", "Other")
+        ]:
+            with self.subTest(key=key), patch.dict(obj, {key: value}):
+                result = self.strict()
+                self.assertNotEqual(result["check"], "checkout and measured inputs agree")
+                self.assertEqual(result["browser"], "checkout and measured inputs agree")

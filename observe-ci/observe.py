@@ -90,7 +90,7 @@ def recorder_state(run, name):
     return "completed" if result == "success" else "excluded"
 
 
-def source_record(repo, workflow, head, recorder):
+def source_record(repo, workflow, head, recorder, strict=False):
     require(re.fullmatch(r"[\w.-]+\.ya?ml", workflow), "invalid workflow")
     # A required gate can finish before its sibling recorder. Allow time for
     # GitHub to list jobs before deciding whether a run can record anything.
@@ -111,6 +111,9 @@ def source_record(repo, workflow, head, recorder):
             time.sleep(10)
     if states["pending"]:
         raise Unavailable(f"pending PR observation after three checks (run {states['pending'][0]})")
+    if strict:
+        require(not states["unlisted"] and len(states["completed"]) == 1,
+                "no unique completed recorder")
     # A diagnostic can succeed without writing a record. Count observations,
     # not job conclusions. Ambiguity across or within runs remains ineligible.
     candidates = []
@@ -123,7 +126,98 @@ def source_record(repo, workflow, head, recorder):
     return one(candidates, "no unique successful PR run with a live observation")
 
 
-def observe(env, event):
+def reviewed_run(policy, side, run_id, head, revision, repo):
+    run = api(f"actions/runs/{run_id}")
+    pr = side == "pr"
+    caller = policy[side]
+    require(run["id"] == run_id and run["run_attempt"] == 1 and
+            run["event"] == ("pull_request" if pr else "push") and
+            run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo and
+            run["head_sha"] == head and run["path"] == caller["path"],
+            "unexpected run identity")
+    if pr:
+        require(run["status"] == "completed" and run["conclusion"] == "success",
+                "source run not successful")
+    else:
+        require(run["head_branch"] == "main", "unexpected push branch")
+    paths = caller["workflows"]
+    require(isinstance(paths, list) and paths and len(paths) == len(set(paths)),
+            "invalid workflow policy")
+    for path in paths:
+        ref = one((r for r in run["referenced_workflows"] if r["path"].split("@")[0] == path),
+                  "missing or ambiguous workflow")
+        require(ref["sha"] == revision, "unexpected shared workflow revision")
+    return run
+
+
+def reviewed_caller(caller, commits):
+    path = caller["path"]
+    require(re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", path), "invalid caller path")
+    for commit in commits:
+        blob = api(f"contents/{path}?ref={sha(commit)}")
+        require(blob["type"] == "file" and blob["path"] == path and
+                blob["sha"] == sha(caller["blob"]), "caller differs from reviewed policy")
+
+
+def fingerprint(job, run_id, head, checkout, policy, lane):
+    require(job["run_id"] == run_id and job["run_attempt"] == 1 and
+            job["head_sha"] == head and job["status"] == "completed" and
+            job["conclusion"] == "success", "incomplete or unsuccessful job")
+    require(job["labels"] == [policy["runner"]], "unapproved runner")
+    steps = job["steps"]
+
+    def step(name):
+        item = one((s for s in steps if s["name"] == name), "missing or ambiguous step")
+        require(item["status"] == "completed" and item["conclusion"] == "success",
+                "unsuccessful step")
+        return item["number"]
+
+    marker = one((s["name"] for s in steps if s["name"].startswith("CI inputs ")),
+                 "missing or ambiguous measurement")
+    match = re.fullmatch(r"CI inputs v1 ([0-9a-f]{40}) ([0-9a-f]{64})", marker)
+    require(match and match[1] == checkout, "checkout or measurement format mismatch")
+    order = [step(name) for name in (policy["checkout"], "Measure CI inputs", marker,
+                                     policy["install"], policy["commands"][lane])]
+    require(all(type(n) is int and n > 0 for n in order) and order == sorted(set(order)),
+            "unexpected execution order")
+    return match[2]
+
+
+def verify(policy, evidence, original, jobs, current, run):
+    """Corroborate v1 against GitHub's run and step records, never issue a verdict."""
+    repo, source = evidence["repository"], evidence["run"]
+    require(type(policy["version"]) is int and policy["version"] == 1 and
+            policy["repository"] == repo and policy["plan"] == evidence["plan"] and
+            set(policy["commands"]) == original.keys() == jobs.keys(), "unreviewed plan or policy")
+    # The commit-to-PR endpoint returns a partial PR without the commit count.
+    pr = api(f"pulls/{evidence['pr']}")
+    require(pr["number"] == evidence["pr"] and pr["commits"] == 1 and
+            pr["merge_commit_sha"] == current and pr["merged_at"] and
+            pr["base"]["sha"] == evidence["base"] and pr["head"]["sha"] == evidence["head"],
+            "changed PR identity or commit count")
+    head, tested = evidence["head"], evidence["tested"]
+    reviewed_caller(policy["pr"], (evidence["base"], head, tested))
+    reviewed_caller(policy["main"], (evidence["base"], current))
+    source_run = reviewed_run(policy, "pr", source, head, evidence["revision"], repo)
+    reviewed_run(policy, "main", run, current, evidence["revision"], repo)
+    def timestamp(value):
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+
+    require(timestamp(source_run["updated_at"]) <= timestamp(pr["merged_at"]),
+            "source completed after merge")
+    reasons = {}
+    for lane in jobs:
+        try:
+            before = fingerprint(original[lane], source, head, tested, policy, lane)
+            after = fingerprint(jobs[lane], run, current, current, policy, lane)
+            require(before == after, "measured inputs differ")
+            reasons[lane] = "checkout and measured inputs agree"
+        except Unavailable as error:
+            reasons[lane] = str(error)
+    return reasons
+
+
+def observe(env, event, reasons=None):
     repo, current = env["GITHUB_REPOSITORY"], sha(env["GITHUB_SHA"])
     run = int(env["GITHUB_RUN_ID"])
     require(env["GITHUB_RUN_ATTEMPT"] == "1", "rerun")
@@ -145,7 +239,7 @@ def observe(env, event):
             and pr["base"]["ref"] == "main", "fork or different base")
     head = sha(pr["head"]["sha"])
     if not recording:
-        source, record = source_record(repo, env["PR_WORKFLOW"], head, env["RECORDER_JOB"])
+        source, record = source_record(repo, env["PR_WORKFLOW"], head, env["RECORDER_JOB"], bool(env.get("POLICY")))
         match = re.fullmatch(r"ci-observation-v1-([0-9a-f]{40})-([0-9a-f]{64})", record["name"])
         require(match, "unknown record version or format")
         tested = match[1]
@@ -169,14 +263,19 @@ def observe(env, event):
     require(all(sorted(original[k]["labels"]) == sorted(j["labels"]) for k, j in jobs.items()),
             "different runner labels")
     require(record["name"] == name, "different plan, runner or source identity")
+    if env.get("POLICY"):
+        checked = verify(json.loads(env["POLICY"]), evidence, original, jobs, current, run)
+        if reasons is not None:
+            reasons.update(checked)
     return evidence, "", {key: (job["conclusion"], duration(job)) for key, job in jobs.items()}
 
 
 def main():
     env = os.environ
     lines = ["### CI observation", "Full CI required. No reuse authorization."]
+    reasons = {}
     try:
-        evidence, record, results = observe(env, json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text()))
+        evidence, record, results = observe(env, json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text()), reasons)
         if record:
             (Path(env["RUNNER_TEMP"]) / "ci-observation.json").write_text(json.dumps(evidence))
             with open(env["GITHUB_OUTPUT"], "a") as out:
@@ -186,10 +285,14 @@ def main():
         lines.append(f'Tested `{evidence["tested"]}` · tree `{evidence["tree"]}`')
         for key, (result, seconds) in results.items():
             lines.append(f"- {key} matched metadata, fresh result {result} ({seconds} runner seconds)")
+            if key in reasons:
+                lines.append(f"- {key} comparison: {reasons[key]}. Fresh CI required.")
     except Unavailable as error:
         lines.append(f"No comparison — {error}.")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         lines.append("No comparison — unavailable API or malformed input.")
+    if env.get("POLICY") and not reasons and env["GITHUB_EVENT_NAME"] == "push":
+        lines.append("All lanes require fresh CI. No verified comparison.")
     with open(env["GITHUB_STEP_SUMMARY"], "a") as out:
         print("\n\n".join(lines), file=out)
 

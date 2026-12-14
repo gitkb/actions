@@ -87,3 +87,65 @@ then request authenticated registry metadata for a remaining private tarball.
 A base-only prefetch cannot guarantee success for such PRs. If verification
 requires fresh authentication, stop and use a trusted update process. Keep
 credentials out of PR execution and leave integrity checks enabled.
+
+### Optional checkout and runtime comparison
+
+A trusted push observer can pass a JSON string as `policy`. Only use a
+reviewed literal or protected configuration. Leave it empty to collect v1
+only. This additional comparison runs after fresh jobs. It has no skip output.
+It uses the same three read grants and runs no code from the observed tree.
+
+Example policy for one pair of jobs (replace the placeholders with actual IDs):
+
+```json
+{
+  "version": 1,
+  "repository": "example/project",
+  "plan": "<64 lowercase hex digits>",
+  "runner": "ubuntu-24.04",
+  "pr": {
+    "path": ".github/workflows/ci.yml",
+    "blob": "<reviewed Git blob SHA>",
+    "workflows": ["example/shared/.github/workflows/test.yml"]
+  },
+  "main": {
+    "path": ".github/workflows/main.yml",
+    "blob": "<reviewed Git blob SHA>",
+    "workflows": ["example/shared/.github/workflows/test.yml"]
+  },
+  "checkout": "Run actions/checkout@<pinned revision>",
+  "install": "Install",
+  "commands": {"tests": "Test"}
+}
+```
+
+Compute `plan` by applying the v1 digest to the JSON array of the parsed
+settings and paired job map. Include every reviewed reusable workflow on
+each execution path. All listed workflows must resolve to the supplied
+immutable `revision`. Review caller content at the pinned blob IDs, including
+event filters, checkout, commands, matrix and output requirements. The
+reviewed caller must use a single workflow revision and fixed step names.
+An unlisted or changed caller requires fresh review before updating policy.
+
+Each observed job must report the following successful steps in order:
+
+1. The pinned checkout from policy.
+2. `Measure CI inputs` verifies the event SHA against HEAD and computes a
+   SHA-256 over the lane's effective inputs before running project scripts.
+3. `CI inputs v1 <40-hex checkout SHA> <64-hex inputs SHA-256>`. Publish
+   this step only on a successful measurement. Never include credentials.
+4. The install step and the lane's command step from policy.
+
+The observer obtains these steps from the GitHub jobs API. It checks the
+source and destination run identities, callers, workflow revisions, job
+attempts, runner labels, checkout identities and measured inputs. The
+source must have finished before merge. Missing, expired or ambiguous
+evidence cannot produce an agreement. A job-specific difference leaves the
+other measurements visible. A workflow or run mismatch rejects the pair.
+
+The result is diagnostic. It relies on GitHub metadata, trusted runners and
+the reviewed workflow implementing its stated measurements. It cannot
+authenticate the uploader of a v1 artifact or prove hermetic execution.
+Jobs can see different event data, external services or mutable software
+after measurement. Keep required CI, artifact production and releases
+independent of this report. Never treat an observation as an attestation.
