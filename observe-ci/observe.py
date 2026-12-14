@@ -62,11 +62,17 @@ def duration(job):
     return int((timestamp("completed_at") - timestamp("started_at")).total_seconds())
 
 
-def lanes(run, names):
+def lanes(run, names, *, partial=False):
     jobs = pages(f"actions/runs/{run}/attempts/1/jobs", "jobs")
     require(names and len(set(names.values())) == len(names), "invalid lane map")
-    return {key: one((job for job in jobs if job["name"] == name),
-                     "missing or ambiguous lane") for key, name in names.items()}
+    resolved = {}
+    for key, name in names.items():
+        matches = [job for job in jobs if job.get("name") == name]
+        if partial and len(matches) != 1:
+            resolved[key] = None
+        else:
+            resolved[key] = one(matches, "missing or ambiguous lane")
+    return resolved
 
 
 def check_commit(commit, parents):
@@ -164,6 +170,41 @@ def reviewed_caller(caller, commits):
                 blob["sha"] == sha(caller["blob"]), "caller differs from reviewed policy")
 
 
+def confirm_source(run, evidence, recorder):
+    """GitHub can drop the PR list after merge. Never infer a PR from head SHA."""
+    number, source = evidence["pr"], evidence["run"]
+    ref = run["path"].partition("@")[2]
+    if ref.startswith(("refs/pull/", "pull/")):
+        require(ref.removeprefix("refs/") == f"pull/{number}/merge", "conflicting source PR ref")
+    pulls = run["pull_requests"]
+    require(isinstance(pulls, list), "invalid source PR association")
+    if pulls:
+        linked = one(pulls, "ambiguous source PR association")
+        require(linked["number"] == number and linked["base"]["ref"] == "main" and
+                linked["base"]["sha"] == evidence["base"] and
+                linked["head"]["sha"] == evidence["head"], "conflicting source PR association")
+    if not recorder:
+        require(pulls, "missing source PR association")
+        return
+
+    # A reviewed, isolated recorder checks the same GitHub association while
+    # the PR is open. Require its service-side step even if the list survives.
+    jobs = pages(f"actions/runs/{source}/attempts/1/jobs", "jobs")
+    job = one((j for j in jobs if j["name"] == recorder), "missing or ambiguous source recorder")
+    require(job["run_id"] == source and job.get("run_attempt", 1) == 1 and
+            job["head_sha"] == evidence["head"] and job["status"] == "completed" and
+            job["conclusion"] == "success", "unsuccessful source recorder")
+    check = one((s for s in job["steps"] if s["name"] == "Confirm source PR"),
+                "missing or ambiguous source PR check")
+    marker = one((s for s in job["steps"] if s["name"].startswith("CI source ")),
+                 "missing or ambiguous source PR measurement")
+    expected = f"CI source v1 {source} refs/pull/{number}/merge {evidence['tested']}"
+    require(check["status"] == "completed" and check["conclusion"] == "success" and
+            check["number"] < marker["number"] and
+            marker["name"] == expected and marker["status"] == "completed" and
+            marker["conclusion"] == "success", "unconfirmed source PR association")
+
+
 def fingerprint(job, run_id, head, checkout, policy, lane):
     # lanes() always queries attempts/1/jobs. Some responses omit run_attempt.
     require(job["run_id"] == run_id and job.get("run_attempt", 1) == 1 and
@@ -206,6 +247,8 @@ def verify(policy, evidence, original, jobs, current, run):
     reviewed_caller(policy["main"], (evidence["base"], current))
     source_run = reviewed_run(policy, "pr", source, head, evidence["revision"], repo)
     reviewed_run(policy, "main", run, current, evidence["revision"], repo)
+    confirm_source(source_run, evidence, policy.get("association-recorder"))
+
     def timestamp(value):
         return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
 
@@ -214,6 +257,7 @@ def verify(policy, evidence, original, jobs, current, run):
     reasons = {}
     for lane in jobs:
         try:
+            require(jobs[lane] is not None, "missing or ambiguous push job")
             before = fingerprint(original[lane], source, head, tested, policy, lane)
             after = fingerprint(jobs[lane], run, current, current, policy, lane)
             require(before == after, "measured inputs differ")
@@ -262,12 +306,15 @@ def observe(env, event, reasons=None):
     strict = not recording and bool(env.get("POLICY"))
     if not strict:
         require(all(j["conclusion"] == "success" for j in original.values()), "PR lane not green")
-    jobs = original if recording else lanes(run, names["main"])
+    jobs = original if recording else lanes(run, names["main"], partial=strict)
     # A v1 record always describes the source. If its API labels are absent,
     # only try the policy's reviewed label for reconstructing that digest.
     # fingerprint() still requires actual labels on both jobs for agreement.
     if strict:
         policy = json.loads(env["POLICY"])
+        if "association-recorder" in policy:
+            require(policy["association-recorder"] and policy["association-recorder"] == env["RECORDER_JOB"],
+                    "unexpected association recorder")
         labels = {k: sorted(j["labels"]) if isinstance(j.get("labels"), list)
                   else [policy["runner"]] for k, j in original.items()}
     else:
@@ -289,6 +336,9 @@ def observe(env, event, reasons=None):
             reasons.update(checked)
     results = {}
     for key, job in jobs.items():
+        if job is None:
+            results[key] = ("unavailable", "unknown")
+            continue
         try:
             results[key] = (job["conclusion"], duration(job))
         except (KeyError, TypeError, AttributeError, ValueError):

@@ -152,3 +152,19 @@ authenticate the uploader of a v1 artifact or prove hermetic execution.
 Jobs can see different event data, external services or mutable software
 after measurement. Keep required CI, artifact production and releases
 independent of this report. Never treat an observation as an attestation.
+
+A source run must have a unique GitHub association to the merged PR,
+including its base and head. A shared head SHA is insufficient. Some runs
+lose the PR list after merge. In that case a reviewed workflow can supply
+`association-recorder` equal to the full `recorder-job` name. This opts in
+to a stricter recording contract, required even if the list survives.
+
+In that isolated job, a step named `Confirm source PR` must check the
+run's PR list while open, including the unique PR number, repository,
+base, head, attempt and event ref. Only after a successful check emit a
+successful step named `CI source v1 <run ID> refs/pull/<PR number>/merge <event SHA>`.
+Use GitHub event values directly. Never run project code in this job.
+The verifier reads both steps from the attempt-scoped jobs API, rejects
+conflicting associations and requires the recorded event SHA to match
+the observed checkout. Without either a direct association or this explicit
+reviewed recording contract, an empty list always prevents comparison.

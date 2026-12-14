@@ -205,7 +205,8 @@ class Observation(unittest.TestCase):
         repo = self.pr["head"]["repo"]
         self.pr.update(commits=1, merged_at="2026-01-01T00:10:00Z")
         path = "example/shared/.github/workflows/tests.yml"
-        self.run.update(repository=repo, status="completed", updated_at="2026-01-01T00:09:59Z",
+        self.run.update(repository=repo, pull_requests=[dict(number=7, base=self.pr["base"], head=self.pr["head"])],
+                        status="completed", updated_at="2026-01-01T00:09:59Z",
                         referenced_workflows=[dict(path=path+"@stable", sha=self.env["REVISION"])])
         self.push = dict(self.run, id=12, path=".github/workflows/main.yml",
                          head_sha=self.main, head_branch="main", event="push",
@@ -327,3 +328,42 @@ class Observation(unittest.TestCase):
         result = self.strict()
         self.assertIn("agree", result["check"])
         self.assertEqual(result["browser"], "unapproved runner")
+
+    def test_missing_or_duplicate_destination(self):
+        self.strict_fixture()
+        first, second = self.fresh
+        for batch in [[first], [first, second, second]]:
+            self.fresh[:] = batch
+            self.assertEqual(self.strict(), {"check": "checkout and measured inputs agree",
+                                             "browser": "missing or ambiguous push job"})
+
+    def test_pr_association(self):
+        self.strict_fixture()
+        link, = self.run["pull_requests"]
+        for links in [[], [link, link], [dict(link, number=8)], None]:
+            with patch.dict(self.run, pull_requests=links), self.assertRaises(observe.Unavailable):
+                self.strict()
+        self.run["path"] += "@refs/pull/8/merge"
+        with self.assertRaisesRegex(observe.Unavailable, "conflicting source PR ref"):
+            self.strict()
+
+    def test_open_pr_measurement_survives_merge(self):
+        self.strict_fixture()
+        self.policy["association-recorder"] = "gate / observe"
+        link, = self.run["pull_requests"]
+        self.run["pull_requests"] = []
+        check = dict(name="Confirm source PR", number=1, status="completed", conclusion="success")
+        marker = dict(number=2, name=f"CI source v1 11 refs/pull/7/merge {self.tested}",
+                      status="completed", conclusion="success")
+        self.jobs[-1].update(run_id=11, head_sha=self.head, status="completed", steps=[check, marker])
+        self.assertIn("agree", self.strict()["check"])
+        for obj, key, value in [
+            (self.jobs[-1], "steps", []), (self.jobs[-1], "steps", [check, marker, marker]),
+            (check, "conclusion", "failure"), (check, "number", 3),
+            (self.jobs[-1], "run_id", 12), (marker, "conclusion", "skipped"),
+            (marker, "name", marker["name"].replace("pull/7", "pull/8")),
+            (self.run, "pull_requests", [dict(link, number=9)])
+        ]:
+            with self.subTest(key=key), patch.dict(obj, {key: value}):
+                with self.assertRaises(observe.Unavailable):
+                    self.strict()
