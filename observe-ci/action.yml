@@ -10,6 +10,9 @@ inputs:
   revision:
     description: Immutable workflow revision that defines the jobs
     required: true
+  policy:
+    description: Optional reviewed JSON policy for a stricter main-side comparison
+    default: ''
   recorder-job:
     description: Fully qualified name of the PR job that runs this action
     default: observe
@@ -23,6 +26,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        POLICY: ${{ inputs.policy }}
         PLAN: ${{ inputs.plan }}
         JOBS: ${{ inputs.jobs }}
         REVISION: ${{ inputs.revision }}

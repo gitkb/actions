@@ -87,3 +87,108 @@ then request authenticated registry metadata for a remaining private tarball.
 A base-only prefetch cannot guarantee success for such PRs. If verification
 requires fresh authentication, stop and use a trusted update process. Keep
 credentials out of PR execution and leave integrity checks enabled.
+
+### Optional checkout and runtime comparison
+
+A trusted push observer can pass a JSON string as `policy`. Keep this
+policy outside both caller files it pins. Embedding a caller's own blob
+ID in that file would change its ID. Review the final caller files, obtain
+their Git blob IDs and store the JSON in an owner-controlled Actions
+configuration variable. Do not embed a reusable workflow’s own commit
+ID in the workflow either.
+
+Add this input to the pinned observer step alongside the usual plan, jobs,
+revision and recorder settings:
+
+```yaml
+with:
+  policy: ${{ vars.CI_OBSERVATION_POLICY }}
+```
+
+An unset or empty policy collects v1 only. This additional comparison runs
+after fresh jobs. It has no skip output. It uses the same three read grants
+and runs no code from the observed tree.
+
+The source PR must contain exactly one commit. A squash of a multi-commit
+PR is ineligible even if the push to main contains only one commit. The
+source run must be on its first attempt, finish strictly before merge and
+identify the triggering PR in its workflow path.
+
+Example policy for one pair of jobs (replace the placeholders with actual IDs):
+
+```json
+{
+  "version": 1,
+  "repository": "example/project",
+  "plan": "<64 lowercase hex digits>",
+  "runner": "ubuntu-24.04",
+  "pr": {
+    "path": ".github/workflows/ci.yml",
+    "blob": "<reviewed Git blob SHA>",
+    "workflows": ["example/shared/.github/workflows/test.yml"]
+  },
+  "main": {
+    "path": ".github/workflows/main.yml",
+    "blob": "<reviewed Git blob SHA>",
+    "workflows": ["example/shared/.github/workflows/test.yml"]
+  },
+  "checkout": "Run actions/checkout@<pinned revision>",
+  "install": "Install",
+  "commands": {"tests": "Test"}
+}
+```
+
+Compute `plan` by applying the v1 digest to the JSON array of the parsed
+settings and paired job map. Include every reviewed reusable workflow on
+each execution path. The workflow set must match exactly, including nested calls.
+List paths at the supplied immutable `revision` in `workflows`. For any other
+dependency add a `pinned` object beside `workflows`, mapping its full path
+without an @ suffix to its reviewed 40-character SHA. Use `"workflows": []`
+when all references are explicitly pinned or all jobs run inline. An empty
+combined set matches only an explicitly empty list from GitHub. Unexpected
+paths, duplicates and different revisions refuse comparison. Review caller
+content at the pinned blob IDs, including
+event filters, checkout, commands, matrix and output requirements. The
+reviewed caller must use fixed step names.
+An unlisted or changed caller requires fresh review before updating policy.
+
+Each observed job must report the following successful steps in order:
+
+1. The pinned checkout from policy.
+2. `Measure CI inputs` verifies the event SHA against HEAD and computes a
+   SHA-256 over the lane's effective inputs before running project scripts.
+3. `CI inputs v1 <40-hex checkout SHA> <64-hex inputs SHA-256>`. Publish
+   this step only on a successful measurement. Never include credentials.
+4. The install step and the lane's command step from policy.
+
+The observer obtains these steps from the GitHub jobs API. It checks the
+source and destination run identities, callers, workflow revisions, job
+attempts, runner labels, checkout identities and measured inputs. The
+source must have finished before merge. Missing, expired or ambiguous
+evidence cannot produce an agreement. A job-specific difference leaves the
+other measurements visible. A workflow or run mismatch rejects the pair.
+
+The result is diagnostic. It relies on GitHub metadata, trusted runners and
+the reviewed workflow implementing its stated measurements. It cannot
+authenticate the uploader of a v1 artifact or prove hermetic execution.
+Jobs can see different event data, external services or mutable software
+after measurement. Keep required CI, artifact production and releases
+independent of this report. Never treat an observation as an attestation.
+
+A PR list can be derived from a shared branch or head SHA. Every strict
+comparison requires the matching `@refs/pull/<number>/merge` suffix on the
+source run’s workflow path. A bare path always prevents comparison, even
+with a recorder. By default also require a unique matching PR entry with
+the expected base and head. If GitHub drops that list after merge, supply
+`association-recorder` equal to the full `recorder-job` name. This opts in
+to a stricter recording contract, required even if the list survives.
+
+In that isolated job, a step named `Confirm source PR` must check the
+run's PR list while open, including the unique PR number, repository,
+base, head, attempt and event ref. Only after a successful check emit a
+successful step named `CI source v1 <run ID> refs/pull/<PR number>/merge <event SHA>`.
+Use GitHub event values directly. Never run project code in this job.
+The verifier reads both steps from the attempt-scoped jobs API, rejects
+conflicting associations and requires the recorded event SHA to match
+the observed checkout. Without either a direct association or this explicit
+reviewed recording contract, an empty list always prevents comparison.
