@@ -69,12 +69,19 @@ def duration(job):
     return int((timestamp("completed_at") - timestamp("started_at")).total_seconds())
 
 
+def attempt_jobs(run):
+    jobs = pages(f"actions/runs/{positive_integer(run)}/attempts/1/jobs", "jobs")
+    require(all(isinstance(job, dict) and isinstance(job.get("name"), str)
+                and job["name"].strip() for job in jobs), "incomplete job list: invalid job name")
+    return jobs
+
+
 def lanes(run, names, *, partial=False):
-    jobs = pages(f"actions/runs/{run}/attempts/1/jobs", "jobs")
+    jobs = attempt_jobs(run)
     require(names and len(set(names.values())) == len(names), "invalid lane map")
     resolved = {}
     for key, name in names.items():
-        matches = [job for job in jobs if job.get("name") == name]
+        matches = [job for job in jobs if job["name"] == name]
         if partial and len(matches) != 1:
             resolved[key] = None
         else:
@@ -88,7 +95,7 @@ def check_commit(commit, parents):
 
 
 def recorder_state(run, name):
-    jobs = pages(f"actions/runs/{positive_integer(run['id'])}/attempts/1/jobs", "jobs")
+    jobs = attempt_jobs(run["id"])
     recorders = [job for job in jobs if job["name"] == name]
     require(len(recorders) <= 1, "ambiguous recorder job")
     if not recorders:
@@ -197,7 +204,7 @@ def confirm_source(run, evidence, recorder):
 
     # A reviewed, isolated recorder checks the same GitHub association while
     # the PR is open. Require its service-side step even if the list survives.
-    jobs = pages(f"actions/runs/{source}/attempts/1/jobs", "jobs")
+    jobs = attempt_jobs(source)
     job = one((j for j in jobs if j["name"] == recorder), "missing or ambiguous source recorder")
     require(positive_integer(job["run_id"]) == source and positive_integer(job.get("run_attempt", 1)) == 1 and
             job["head_sha"] == evidence["head"] and job["status"] == "completed" and
@@ -220,6 +227,14 @@ def check_job(job, run_id, head):
     require(job["conclusion"] in {"success", "failure", "cancelled", "timed_out", "skipped",
                                   "neutral", "stale", "action_required", "startup_failure"},
             "invalid job conclusion")
+
+
+def record_labels(job, runner):
+    labels = job.get("labels")
+    if not isinstance(labels, list) or not labels or not all(
+            isinstance(label, str) and label.strip() for label in labels):
+        return [runner]
+    return sorted(labels)
 
 
 def fingerprint(job, checkout, policy, lane):
@@ -331,7 +346,7 @@ def observe(env, event, reasons=None):
     if not strict:
         require(all(j["conclusion"] == "success" for j in original.values()), "PR lane not green")
     jobs = original if recording else lanes(run, names["main"], partial=strict)
-    # A v1 record always describes the source. If its API labels are absent,
+    # A v1 record always describes the source. If its API labels are invalid,
     # only try the policy's reviewed label for reconstructing that digest.
     # fingerprint() still requires actual labels on both jobs for agreement.
     if strict:
@@ -339,8 +354,8 @@ def observe(env, event, reasons=None):
         if "association-recorder" in policy:
             require(policy["association-recorder"] and policy["association-recorder"] == env["RECORDER_JOB"],
                     "unexpected association recorder")
-        labels = {k: sorted(j["labels"]) if isinstance(j.get("labels"), list)
-                  else [policy["runner"]] for k, j in original.items()}
+        require(isinstance(policy["runner"], str) and policy["runner"].strip(), "invalid runner policy")
+        labels = {k: record_labels(j, policy["runner"]) for k, j in original.items()}
     else:
         labels = {k: sorted(j["labels"]) for k, j in jobs.items()}
     evidence = dict(version=1, repository=repo, pr=positive_integer(pr["number"]), run=source,

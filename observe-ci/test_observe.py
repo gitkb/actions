@@ -434,3 +434,25 @@ class Observation(unittest.TestCase):
         self.assertEqual(self.compare()[2]["check"], ("failure", 62))
         job["started_at"] = None
         self.assertEqual(self.compare()[2]["check"], ("failure", "unknown"))
+
+    def test_job_list_must_identify_every_row(self):
+        self.strict_fixture()
+        for batch in (self.jobs, self.fresh):
+            for extra in [{}, None, {"name": None}, {"name": 1}, {"name": "  "}]:
+                batch.append(extra)
+                with self.subTest(extra=extra), self.assertRaisesRegex(observe.Unavailable, "incomplete job list"):
+                    self.strict()
+                batch.pop()
+
+    def test_malformed_source_labels_preserve_other_measurements(self):
+        self.strict_fixture()
+        for bad in [None, [], [""], ["ubuntu-24.04", None], [True], "ubuntu-24.04"]:
+            with self.subTest(labels=bad), patch.dict(self.jobs[0], labels=bad):
+                result = self.strict()
+                self.assertEqual(result["check"], "unapproved runner")
+                self.assertIn("agree", result["browser"])
+                name = self.records[0]["name"]
+                changed = name[:-1] + ("a" if name[-1] != "a" else "b")
+                with patch.dict(self.records[0], name=changed):
+                    with self.assertRaisesRegex(observe.Unavailable, "source identity"):
+                        self.strict()
