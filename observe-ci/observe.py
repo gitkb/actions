@@ -148,6 +148,12 @@ def source_record(repo, workflow, head, recorder):
     return one(candidates, "no unique successful PR run with a live observation")
 
 
+def unique_object(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate policy key")
+    return result
+
+
 def reviewed_run(policy, side, run_id, head, revision, repo):
     run = api(f"actions/runs/{run_id}")
     pr = side == "pr"
@@ -163,7 +169,7 @@ def reviewed_run(policy, side, run_id, head, revision, repo):
     else:
         require(run["head_branch"] == "main", "unexpected push branch")
     paths = caller["workflows"]
-    require(isinstance(paths, list) and paths and len(paths) == len(set(paths)),
+    require(isinstance(paths, list) and len(paths) == len(set(paths)),
             "invalid workflow policy")
     expected = dict.fromkeys(paths, revision)
     pinned = caller.get("pinned", {})
@@ -171,6 +177,7 @@ def reviewed_run(policy, side, run_id, head, revision, repo):
             "ambiguous workflow policy")
     expected.update({path: sha(commit) for path, commit in pinned.items()})
     refs = run["referenced_workflows"]
+    require(isinstance(refs, list), "incomplete workflow list")
     resolved = {r["path"].partition("@")[0]: sha(r["sha"]) for r in refs}
     require(len(resolved) == len(refs) and resolved == expected,
             "missing, duplicate, extra or changed workflow reference")
@@ -355,7 +362,7 @@ def observe(env, event, reasons=None):
     # only try the policy's reviewed label for reconstructing that digest.
     # fingerprint() still requires actual labels on both jobs for agreement.
     if strict:
-        policy = json.loads(env["POLICY"])
+        policy = json.loads(env["POLICY"], object_pairs_hook=unique_object)
         if "association-recorder" in policy:
             require(policy["association-recorder"] and policy["association-recorder"] == env["RECORDER_JOB"],
                     "unexpected association recorder")

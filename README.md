@@ -124,8 +124,11 @@ settings and paired job map. Include every reviewed reusable workflow on
 each execution path. The workflow set must match exactly, including nested calls.
 List paths at the supplied immutable `revision` in `workflows`. For any other
 dependency add a `pinned` object beside `workflows`, mapping its full path
-without an @ suffix to its reviewed 40-character SHA. Unexpected paths,
-duplicates and different revisions refuse comparison. Review caller content at the pinned blob IDs, including
+without an @ suffix to its reviewed 40-character SHA. Use `"workflows": []`
+when all references are explicitly pinned or all jobs run inline. An empty
+combined set matches only an explicitly empty list from GitHub. Unexpected
+paths, duplicates and different revisions refuse comparison. Review caller
+content at the pinned blob IDs, including
 event filters, checkout, commands, matrix and output requirements. The
 reviewed caller must use fixed step names.
 An unlisted or changed caller requires fresh review before updating policy.

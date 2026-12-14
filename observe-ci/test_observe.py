@@ -469,3 +469,24 @@ class Observation(unittest.TestCase):
             self.extra_records = [record]
             with self.assertRaisesRegex(observe.Unavailable, "incomplete artifact list"):
                 self.strict()
+
+    def test_only_explicit_workflow_pins(self):
+        self.strict_fixture()
+        path, = self.policy["main"]["workflows"]
+        self.policy["main"].update(workflows=[], pinned={path: "7"*40})
+        ref = dict(path=path+"@stable", sha="7"*40)
+        self.push["referenced_workflows"] = [ref]
+        self.assertIn("agree", self.strict()["check"])
+        for refs in [[], [ref, ref], [dict(ref, sha="8"*40)], [dict(ref, path=path+"x")]]:
+            with patch.dict(self.push, referenced_workflows=refs), self.assertRaises(observe.Unavailable):
+                self.strict()
+        with patch.dict(self.policy["main"], workflows=[path]), self.assertRaises(observe.Unavailable):
+            self.strict()
+        self.policy["main"]["pinned"] = {}
+        self.push["referenced_workflows"] = []
+        self.assertIn("agree", self.strict()["check"])
+        for invalid in [None, {}, ""]:
+            with patch.dict(self.push, referenced_workflows=invalid), self.assertRaises(observe.Unavailable):
+                self.strict()
+        with self.assertRaisesRegex(observe.Unavailable, "duplicate policy key"):
+            json.loads('{"pinned":{"a":"1","a":"2"}}', object_pairs_hook=observe.unique_object)
