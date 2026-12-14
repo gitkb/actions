@@ -133,7 +133,7 @@ def reviewed_run(policy, side, run_id, head, revision, repo):
     require(run["id"] == run_id and run["run_attempt"] == 1 and
             run["event"] == ("pull_request" if pr else "push") and
             run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo and
-            run["head_sha"] == head and run["path"] == caller["path"],
+            run["head_sha"] == head and run["path"].partition("@")[0] == caller["path"],
             "unexpected run identity")
     if pr:
         require(run["status"] == "completed" and run["conclusion"] == "success",
@@ -143,10 +143,15 @@ def reviewed_run(policy, side, run_id, head, revision, repo):
     paths = caller["workflows"]
     require(isinstance(paths, list) and paths and len(paths) == len(set(paths)),
             "invalid workflow policy")
-    for path in paths:
-        ref = one((r for r in run["referenced_workflows"] if r["path"].split("@")[0] == path),
-                  "missing or ambiguous workflow")
-        require(ref["sha"] == revision, "unexpected shared workflow revision")
+    expected = dict.fromkeys(paths, revision)
+    pinned = caller.get("pinned", {})
+    require(isinstance(pinned, dict) and not expected.keys() & pinned.keys(),
+            "ambiguous workflow policy")
+    expected.update({path: sha(commit) for path, commit in pinned.items()})
+    refs = run["referenced_workflows"]
+    resolved = {r["path"].partition("@")[0]: sha(r["sha"]) for r in refs}
+    require(len(resolved) == len(refs) and resolved == expected,
+            "missing, duplicate, extra or changed workflow reference")
     return run
 
 
@@ -160,7 +165,8 @@ def reviewed_caller(caller, commits):
 
 
 def fingerprint(job, run_id, head, checkout, policy, lane):
-    require(job["run_id"] == run_id and job["run_attempt"] == 1 and
+    # lanes() always queries attempts/1/jobs. Some responses omit run_attempt.
+    require(job["run_id"] == run_id and job.get("run_attempt", 1) == 1 and
             job["head_sha"] == head and job["status"] == "completed" and
             job["conclusion"] == "success", "incomplete or unsuccessful job")
     require(job["labels"] == [policy["runner"]], "unapproved runner")
@@ -203,8 +209,8 @@ def verify(policy, evidence, original, jobs, current, run):
     def timestamp(value):
         return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
 
-    require(timestamp(source_run["updated_at"]) <= timestamp(pr["merged_at"]),
-            "source completed after merge")
+    require(timestamp(source_run["updated_at"]) < timestamp(pr["merged_at"]),
+            "source completion not proven before merge")
     reasons = {}
     for lane in jobs:
         try:
@@ -214,6 +220,8 @@ def verify(policy, evidence, original, jobs, current, run):
             reasons[lane] = "checkout and measured inputs agree"
         except Unavailable as error:
             reasons[lane] = str(error)
+        except (KeyError, TypeError, AttributeError, ValueError):
+            reasons[lane] = "missing or malformed job metadata"
     return reasons
 
 
@@ -251,23 +259,43 @@ def observe(env, event, reasons=None):
     require(set(names) == {"pr", "main"} and names["pr"].keys() == names["main"].keys()
             and all(re.fullmatch("[a-z0-9-]+", key) for key in names["pr"]), "invalid job map")
     original = lanes(source, names["pr"])
-    require(all(j["conclusion"] == "success" for j in original.values()), "PR lane not green")
+    strict = not recording and bool(env.get("POLICY"))
+    if not strict:
+        require(all(j["conclusion"] == "success" for j in original.values()), "PR lane not green")
     jobs = original if recording else lanes(run, names["main"])
+    # A v1 record always describes the source. If its API labels are absent,
+    # only try the policy's reviewed label for reconstructing that digest.
+    # fingerprint() still requires actual labels on both jobs for agreement.
+    if strict:
+        policy = json.loads(env["POLICY"])
+        labels = {k: sorted(j["labels"]) if isinstance(j.get("labels"), list)
+                  else [policy["runner"]] for k, j in original.items()}
+    else:
+        labels = {k: sorted(j["labels"]) for k, j in jobs.items()}
     evidence = dict(version=1, repository=repo, pr=int(pr["number"]), run=source,
                     attempt=1, tested=tested, base=base, head=head, tree=tree,
                     revision=sha(env["REVISION"]), plan=digest([json.loads(env["PLAN"]), names]),
-                    labels={k: sorted(j["labels"]) for k, j in jobs.items()})
+                    labels=labels)
     name = f"ci-observation-v1-{tested}-{digest(evidence)}"
     if recording:
         return evidence, name, {}
-    require(all(sorted(original[k]["labels"]) == sorted(j["labels"]) for k, j in jobs.items()),
-            "different runner labels")
+    if not strict:
+        require(all(sorted(original[k]["labels"]) == sorted(j["labels"]) for k, j in jobs.items()),
+                "different runner labels")
     require(record["name"] == name, "different plan, runner or source identity")
-    if env.get("POLICY"):
-        checked = verify(json.loads(env["POLICY"]), evidence, original, jobs, current, run)
+    if strict:
+        checked = verify(policy, evidence, original, jobs, current, run)
         if reasons is not None:
             reasons.update(checked)
-    return evidence, "", {key: (job["conclusion"], duration(job)) for key, job in jobs.items()}
+    results = {}
+    for key, job in jobs.items():
+        try:
+            results[key] = (job["conclusion"], duration(job))
+        except (KeyError, TypeError, AttributeError, ValueError):
+            results[key] = ("unknown", "unknown")
+            if reasons is not None and env.get("POLICY"):
+                reasons[key] = "missing or malformed job metadata"
+    return evidence, "", results
 
 
 def main():
@@ -284,9 +312,8 @@ def main():
         lines.append(f'PR #{evidence["pr"]} [run {evidence["run"]}, attempt 1]({url})')
         lines.append(f'Tested `{evidence["tested"]}` · tree `{evidence["tree"]}`')
         for key, (result, seconds) in results.items():
-            lines.append(f"- {key} matched metadata, fresh result {result} ({seconds} runner seconds)")
-            if key in reasons:
-                lines.append(f"- {key} comparison: {reasons[key]}. Fresh CI required.")
+            comparison = reasons.get(key, "matched metadata")
+            lines.append(f"- {key}: {comparison}. Fresh result {result} ({seconds} runner seconds)")
     except Unavailable as error:
         lines.append(f"No comparison — {error}.")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):

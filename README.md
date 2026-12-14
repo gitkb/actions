@@ -121,10 +121,13 @@ Example policy for one pair of jobs (replace the placeholders with actual IDs):
 
 Compute `plan` by applying the v1 digest to the JSON array of the parsed
 settings and paired job map. Include every reviewed reusable workflow on
-each execution path. All listed workflows must resolve to the supplied
-immutable `revision`. Review caller content at the pinned blob IDs, including
+each execution path. The workflow set must match exactly, including nested calls.
+List paths at the supplied immutable `revision` in `workflows`. For any other
+dependency add a `pinned` object beside `workflows`, mapping its full path
+without an @ suffix to its reviewed 40-character SHA. Unexpected paths,
+duplicates and different revisions refuse comparison. Review caller content at the pinned blob IDs, including
 event filters, checkout, commands, matrix and output requirements. The
-reviewed caller must use a single workflow revision and fixed step names.
+reviewed caller must use fixed step names.
 An unlisted or changed caller requires fresh review before updating policy.
 
 Each observed job must report the following successful steps in order:

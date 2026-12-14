@@ -282,3 +282,48 @@ class Observation(unittest.TestCase):
                 result = self.strict()
                 self.assertNotEqual(result["check"], "checkout and measured inputs agree")
                 self.assertEqual(result["browser"], "checkout and measured inputs agree")
+
+    def test_reviewed_qualified_paths_and_nested_refs(self):
+        self.strict_fixture()
+        self.run["path"] += "@refs/pull/7/merge"
+        self.push["path"] += "@main"
+        self.assertIn("agree", self.strict()["check"])
+        extra = "other/shared/.github/workflows/nested.yml"
+        ref = dict(path=extra+"@v1", sha="9"*40)
+        self.push["referenced_workflows"] = [*self.push["referenced_workflows"], ref]
+        with self.assertRaises(observe.Unavailable):
+            self.strict()
+        self.policy["main"]["pinned"] = {extra: ref["sha"]}
+        self.assertIn("agree", self.strict()["check"])
+        ref["sha"] = "8"*40
+        with self.assertRaises(observe.Unavailable):
+            self.strict()
+
+    def test_ambiguous_completion_time(self):
+        self.strict_fixture()
+        self.run["updated_at"] = self.pr["merged_at"]
+        with self.assertRaisesRegex(observe.Unavailable, "before merge"):
+            self.strict()
+
+    def test_attempt_scoped_jobs_and_incomplete_metadata(self):
+        self.strict_fixture()
+        del self.jobs[0]["run_attempt"]
+        del self.fresh[0]["run_attempt"]
+        self.assertIn("agree", self.strict()["check"])
+        for obj, key in [(self.jobs[0], "run_id"), (self.fresh[0], "status"),
+                         (self.jobs[0], "labels"), (self.jobs[0], "conclusion"),
+                         (self.jobs[0]["steps"][1], "number"), (self.fresh[0], "steps"),
+                         (self.fresh[0], "completed_at"), (self.fresh[0], "labels")]:
+            with self.subTest(key=key):
+                old = obj.pop(key)
+                result = self.strict()
+                obj[key] = old
+                self.assertIn("missing", result["check"])
+                self.assertIn("agree", result["browser"])
+
+    def test_runner_difference_only_refuses_affected_lane(self):
+        self.strict_fixture()
+        self.fresh[1]["labels"] = ["different"]
+        result = self.strict()
+        self.assertIn("agree", result["check"])
+        self.assertEqual(result["browser"], "unapproved runner")
