@@ -90,10 +90,23 @@ credentials out of PR execution and leave integrity checks enabled.
 
 ### Optional checkout and runtime comparison
 
-A trusted push observer can pass a JSON string as `policy`. Only use a
-reviewed literal or protected configuration. Leave it empty to collect v1
-only. This additional comparison runs after fresh jobs. It has no skip output.
-It uses the same three read grants and runs no code from the observed tree.
+A trusted push observer can pass a JSON string as `policy`. Keep this
+policy outside both caller files it pins. Embedding a caller's own blob
+ID in that file would change its ID. Review the final caller files, obtain
+their Git blob IDs and store the JSON in an owner-controlled Actions
+configuration variable or a separate reviewed reusable workflow.
+
+Add this input to the pinned observer step alongside the usual plan, jobs,
+revision and recorder settings:
+
+```yaml
+with:
+  policy: ${{ vars.CI_OBSERVATION_POLICY }}
+```
+
+An unset or empty policy collects v1 only. This additional comparison runs
+after fresh jobs. It has no skip output. It uses the same three read grants
+and runs no code from the observed tree.
 
 Example policy for one pair of jobs (replace the placeholders with actual IDs):
 
@@ -156,9 +169,10 @@ Jobs can see different event data, external services or mutable software
 after measurement. Keep required CI, artifact production and releases
 independent of this report. Never treat an observation as an attestation.
 
-A source run must have a unique GitHub association to the merged PR,
-including its base and head. A shared head SHA is insufficient. Some runs
-lose the PR list after merge. In that case a reviewed workflow can supply
+A PR list can be derived from a shared branch or head SHA. Direct comparison
+requires both a matching `@refs/pull/<number>/merge` workflow path suffix and
+a unique matching PR entry including its base and head. GitHub may return
+a bare path or drop the PR list after merge. For those runs supply
 `association-recorder` equal to the full `recorder-job` name. This opts in
 to a stricter recording contract, required even if the list survives.
 

@@ -221,6 +221,7 @@ class Observation(unittest.TestCase):
             for ref in commits:
                 responses[f"contents/{run['path']}?ref={ref}"] = dict(
                     type="file", path=run["path"], sha="1"*40)
+        self.run["path"] += "@refs/pull/7/merge"
         self.responses = responses
         self.mock.side_effect = lambda path: responses[path] if path in responses else self.api(path)
         for jobs, run, checkout in [(self.jobs, self.run, self.tested), (self.fresh, self.push, self.main)]:
@@ -287,7 +288,6 @@ class Observation(unittest.TestCase):
 
     def test_reviewed_qualified_paths_and_nested_refs(self):
         self.strict_fixture()
-        self.run["path"] += "@refs/pull/7/merge"
         self.push["path"] += "@main"
         self.assertIn("agree", self.strict()["check"])
         extra = "other/shared/.github/workflows/nested.yml"
@@ -344,7 +344,11 @@ class Observation(unittest.TestCase):
         for links in [[], [link, link], [dict(link, number=8)], None]:
             with patch.dict(self.run, pull_requests=links), self.assertRaises(observe.Unavailable):
                 self.strict()
-        self.run["path"] += "@refs/pull/8/merge"
+        bare = self.policy["pr"]["path"]
+        for suffix in ["", "@main", "@refs/heads/example", "@pull/7/merge"]:
+            with patch.dict(self.run, path=bare+suffix), self.assertRaises(observe.Unavailable):
+                self.strict()
+        self.run["path"] = bare + "@refs/pull/8/merge"
         with self.assertRaisesRegex(observe.Unavailable, "conflicting source PR ref"):
             self.strict()
 
@@ -352,6 +356,7 @@ class Observation(unittest.TestCase):
         self.strict_fixture()
         self.policy["association-recorder"] = "gate / observe"
         link, = self.run["pull_requests"]
+        self.run["path"] = self.policy["pr"]["path"]
         self.run["pull_requests"] = []
         check = dict(name="Confirm source PR", number=1, status="completed", conclusion="success")
         marker = dict(number=2, name=f"CI source v1 11 refs/pull/7/merge {self.tested}",
