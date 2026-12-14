@@ -202,8 +202,9 @@ def confirm_source(run, evidence, recorder):
     number, source = evidence["pr"], evidence["run"]
     ref = run["path"].partition("@")[2]
     expected_ref = f"refs/pull/{number}/merge"
-    if ref.startswith(("refs/pull/", "pull/")):
-        require(ref == expected_ref, "conflicting source PR ref")
+    # Neither an association list nor a recorder step establishes the trigger
+    # independently. Never let a PR-selected artifact supply the missing ref.
+    require(ref == expected_ref, "missing or conflicting source PR ref")
     pulls = run["pull_requests"]
     require(isinstance(pulls, list), "invalid source PR association")
     if pulls:
@@ -212,8 +213,7 @@ def confirm_source(run, evidence, recorder):
                 linked["base"]["sha"] == evidence["base"] and
                 linked["head"]["sha"] == evidence["head"], "conflicting source PR association")
     if not recorder:
-        # pull_requests can list another PR sharing a branch or head.
-        require(pulls and ref == expected_ref, "missing source PR event ref")
+        require(pulls, "missing source PR association")
         return
 
     # A reviewed, isolated recorder checks the same GitHub association while

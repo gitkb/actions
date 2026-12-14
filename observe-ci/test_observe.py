@@ -356,12 +356,15 @@ class Observation(unittest.TestCase):
         self.strict_fixture()
         self.policy["association-recorder"] = "gate / observe"
         link, = self.run["pull_requests"]
-        self.run["path"] = self.policy["pr"]["path"]
         self.run["pull_requests"] = []
         check = dict(name="Confirm source PR", number=1, status="completed", conclusion="success")
         marker = dict(number=2, name=f"CI source v1 11 refs/pull/7/merge {self.tested}",
                       status="completed", conclusion="success")
         self.jobs[-1].update(run_id=11, head_sha=self.head, status="completed", steps=[check, marker])
+        for suffix in ["", "@main", "@refs/pull/8/merge", "@refs/pull/7/head"]:
+            with patch.dict(self.run, path=self.policy["pr"]["path"]+suffix):
+                with self.assertRaisesRegex(observe.Unavailable, "source PR ref"):
+                    self.strict()
         self.assertIn("agree", self.strict()["check"])
         for obj, key, value in [
             (self.jobs[-1], "steps", []), (self.jobs[-1], "steps", [check, marker, marker]),

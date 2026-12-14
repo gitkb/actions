@@ -94,7 +94,8 @@ A trusted push observer can pass a JSON string as `policy`. Keep this
 policy outside both caller files it pins. Embedding a caller's own blob
 ID in that file would change its ID. Review the final caller files, obtain
 their Git blob IDs and store the JSON in an owner-controlled Actions
-configuration variable or a separate reviewed reusable workflow.
+configuration variable. Do not embed a reusable workflow’s own commit
+ID in the workflow either.
 
 Add this input to the pinned observer step alongside the usual plan, jobs,
 revision and recorder settings:
@@ -107,6 +108,11 @@ with:
 An unset or empty policy collects v1 only. This additional comparison runs
 after fresh jobs. It has no skip output. It uses the same three read grants
 and runs no code from the observed tree.
+
+The source PR must contain exactly one commit. A squash of a multi-commit
+PR is ineligible even if the push to main contains only one commit. The
+source run must be on its first attempt, finish strictly before merge and
+identify the triggering PR in its workflow path.
 
 Example policy for one pair of jobs (replace the placeholders with actual IDs):
 
@@ -169,10 +175,11 @@ Jobs can see different event data, external services or mutable software
 after measurement. Keep required CI, artifact production and releases
 independent of this report. Never treat an observation as an attestation.
 
-A PR list can be derived from a shared branch or head SHA. Direct comparison
-requires both a matching `@refs/pull/<number>/merge` workflow path suffix and
-a unique matching PR entry including its base and head. GitHub may return
-a bare path or drop the PR list after merge. For those runs supply
+A PR list can be derived from a shared branch or head SHA. Every strict
+comparison requires the matching `@refs/pull/<number>/merge` suffix on the
+source run’s workflow path. A bare path always prevents comparison, even
+with a recorder. By default also require a unique matching PR entry with
+the expected base and head. If GitHub drops that list after merge, supply
 `association-recorder` equal to the full `recorder-job` name. This opts in
 to a stricter recording contract, required even if the list survives.
 
