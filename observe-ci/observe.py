@@ -26,6 +26,12 @@ def one(items, reason):
     return matches[0]
 
 
+def positive_integer(value):
+    # JSON booleans and floats can compare equal to integer IDs and counts.
+    require(type(value) is int and value > 0, "invalid positive integer")
+    return value
+
+
 def sha(value):
     require(re.fullmatch("[0-9a-f]{40}", value), "invalid commit")
     return value
@@ -44,10 +50,11 @@ def pages(path, field=None, **query):
     for page in range(1, 11):
         response = api(path + "?" + urlencode(dict(query, per_page=100, page=page)))
         batch = response[field] if field else response
+        require(isinstance(batch, list), "invalid page")
         items.extend(batch)
         if len(batch) < 100:
             if field:
-                require(len(items) == response["total_count"], "incomplete result")
+                require(type(response["total_count"]) is int and len(items) == response["total_count"], "incomplete result")
             return items
     raise Unavailable("pagination limit")
 
@@ -81,7 +88,7 @@ def check_commit(commit, parents):
 
 
 def recorder_state(run, name):
-    jobs = pages(f"actions/runs/{int(run['id'])}/attempts/1/jobs", "jobs")
+    jobs = pages(f"actions/runs/{positive_integer(run['id'])}/attempts/1/jobs", "jobs")
     recorders = [job for job in jobs if job["name"] == name]
     require(len(recorders) <= 1, "ambiguous recorder job")
     if not recorders:
@@ -105,12 +112,12 @@ def source_record(repo, workflow, head, recorder):
                      event="pull_request", head_sha=head)
         states = {"completed": [], "pending": [], "unlisted": [], "excluded": []}
         for run in runs:
-            if (run["run_attempt"] == 1 and run["head_sha"] == head
+            if (positive_integer(run["run_attempt"]) == 1 and run["head_sha"] == head
                     and run["event"] == "pull_request"
                     and run["path"].partition("@")[0] == ".github/workflows/" + workflow
                     and (run.get("head_repository") or {}).get("full_name") == repo
                     and run["conclusion"] in (None, "success")):
-                states[recorder_state(run, recorder)].append(int(run["id"]))
+                states[recorder_state(run, recorder)].append(positive_integer(run["id"]))
         if not states["pending"] and not states["unlisted"]:
             break
         if attempt < 2:
@@ -123,7 +130,7 @@ def source_record(repo, workflow, head, recorder):
     for source in states["completed"]:
         records = pages(f"actions/runs/{source}/artifacts", "artifacts")
         candidates.extend((source, a) for a in records
-                          if a["name"].startswith("ci-observation-") and not a["expired"])
+                          if a["name"].startswith("ci-observation-") and a["expired"] is False)
     if states["unlisted"] and not candidates:
         raise Unavailable(f"PR recorder unlisted after three checks (run {states['unlisted'][0]})")
     return one(candidates, "no unique successful PR run with a live observation")
@@ -133,7 +140,7 @@ def reviewed_run(policy, side, run_id, head, revision, repo):
     run = api(f"actions/runs/{run_id}")
     pr = side == "pr"
     caller = policy[side]
-    require(run["id"] == run_id and run["run_attempt"] == 1 and
+    require(positive_integer(run["id"]) == run_id and positive_integer(run["run_attempt"]) == 1 and
             run["event"] == ("pull_request" if pr else "push") and
             run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo and
             run["head_sha"] == head and run["path"].partition("@")[0] == caller["path"],
@@ -181,7 +188,7 @@ def confirm_source(run, evidence, recorder):
     require(isinstance(pulls, list), "invalid source PR association")
     if pulls:
         linked = one(pulls, "ambiguous source PR association")
-        require(linked["number"] == number and linked["base"]["ref"] == "main" and
+        require(positive_integer(linked["number"]) == number and linked["base"]["ref"] == "main" and
                 linked["base"]["sha"] == evidence["base"] and
                 linked["head"]["sha"] == evidence["head"], "conflicting source PR association")
     if not recorder:
@@ -192,7 +199,7 @@ def confirm_source(run, evidence, recorder):
     # the PR is open. Require its service-side step even if the list survives.
     jobs = pages(f"actions/runs/{source}/attempts/1/jobs", "jobs")
     job = one((j for j in jobs if j["name"] == recorder), "missing or ambiguous source recorder")
-    require(job["run_id"] == source and job.get("run_attempt", 1) == 1 and
+    require(positive_integer(job["run_id"]) == source and positive_integer(job.get("run_attempt", 1)) == 1 and
             job["head_sha"] == evidence["head"] and job["status"] == "completed" and
             job["conclusion"] == "success", "unsuccessful source recorder")
     check = one((s for s in job["steps"] if s["name"] == "Confirm source PR"),
@@ -208,7 +215,7 @@ def confirm_source(run, evidence, recorder):
 
 def fingerprint(job, run_id, head, checkout, policy, lane):
     # lanes() always queries attempts/1/jobs. Some responses omit run_attempt.
-    require(job["run_id"] == run_id and job.get("run_attempt", 1) == 1 and
+    require(positive_integer(job["run_id"]) == run_id and positive_integer(job.get("run_attempt", 1)) == 1 and
             job["head_sha"] == head and job["status"] == "completed" and
             job["conclusion"] == "success", "incomplete or unsuccessful job")
     require(job["labels"] == [policy["runner"]], "unapproved runner")
@@ -239,7 +246,7 @@ def verify(policy, evidence, original, jobs, current, run):
             set(policy["commands"]) == original.keys() == jobs.keys(), "unreviewed plan or policy")
     # The commit-to-PR endpoint returns a partial PR without the commit count.
     pr = api(f"pulls/{evidence['pr']}")
-    require(pr["number"] == evidence["pr"] and pr["commits"] == 1 and
+    require(positive_integer(pr["number"]) == evidence["pr"] and positive_integer(pr["commits"]) == 1 and
             pr["merge_commit_sha"] == current and pr["merged_at"] and
             pr["base"]["sha"] == evidence["base"] and pr["head"]["sha"] == evidence["head"],
             "changed PR identity or commit count")
@@ -282,7 +289,7 @@ def observe(env, event, reasons=None):
         tested = current
     else:
         require(env["GITHUB_EVENT_NAME"] == "push" and event["ref"] == "refs/heads/main"
-                and not event["forced"] and not event["deleted"] and event["after"] == current
+                and event["forced"] is False and event["deleted"] is False and event["after"] == current
                 and len(event["commits"]) == 1 and event["commits"][0]["id"] == current,
                 "not an ordinary single push")
         base = sha(event["before"])
@@ -320,7 +327,7 @@ def observe(env, event, reasons=None):
                   else [policy["runner"]] for k, j in original.items()}
     else:
         labels = {k: sorted(j["labels"]) for k, j in jobs.items()}
-    evidence = dict(version=1, repository=repo, pr=int(pr["number"]), run=source,
+    evidence = dict(version=1, repository=repo, pr=positive_integer(pr["number"]), run=source,
                     attempt=1, tested=tested, base=base, head=head, tree=tree,
                     revision=sha(env["REVISION"]), plan=digest([json.loads(env["PLAN"]), names]),
                     labels=labels)

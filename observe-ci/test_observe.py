@@ -244,7 +244,8 @@ class Observation(unittest.TestCase):
                                                        "checkout and measured inputs agree"))
         for field in ("head_sha", "run_attempt", "run_id", "status"):
             with patch.dict(self.jobs[0], {field: None}):
-                self.assertIn("incomplete", self.strict()["check"])
+                expected = "invalid positive integer" if field in ("run_id", "run_attempt") else "incomplete"
+                self.assertIn(expected, self.strict()["check"])
 
     def test_reviewed_identity_and_policy(self):
         self.strict_fixture()
@@ -384,4 +385,22 @@ class Observation(unittest.TestCase):
             self.assertIn("agree", self.strict()["check"])
         self.extra_records = self.records
         with self.assertRaisesRegex(observe.Unavailable, "no unique"):
+            self.strict()
+
+    def test_counts_and_attempts_require_positive_json_integers(self):
+        self.strict_fixture()
+        for bad in [True, False, 1.0, "1", 0, -1, None]:
+            for obj, key in [(self.pr, "commits"), (self.run, "run_attempt"),
+                             (self.push, "run_attempt")]:
+                with self.subTest(key=key, bad=bad), patch.dict(obj, {key: bad}):
+                    with self.assertRaises(observe.Unavailable):
+                        self.strict()
+            for job in [self.jobs[0], self.fresh[0]]:
+                with patch.dict(job, run_attempt=bad):
+                    result = self.strict()
+                    self.assertNotIn("agree", result["check"])
+                    self.assertIn("agree", result["browser"])
+        self.policy["association-recorder"] = "gate / observe"
+        self.jobs[-1].update(run_id=11, head_sha=self.head, status="completed", run_attempt=True)
+        with self.assertRaisesRegex(observe.Unavailable, "positive integer"):
             self.strict()
