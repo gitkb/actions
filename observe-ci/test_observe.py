@@ -404,3 +404,33 @@ class Observation(unittest.TestCase):
         self.jobs[-1].update(run_id=11, head_sha=self.head, status="completed", run_attempt=True)
         with self.assertRaisesRegex(observe.Unavailable, "positive integer"):
             self.strict()
+
+    def test_result_and_summary_require_push_identity(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        self.strict_fixture()
+        self.env["POLICY"] = json.dumps(self.policy)
+        job = self.fresh[0]
+        for field, bad in [("run_attempt", True), ("run_attempt", 2), ("run_id", 11),
+                           ("head_sha", self.head), ("status", "in_progress"), ("conclusion", None)]:
+            with self.subTest(field=field), patch.dict(job, {field: bad}):
+                reasons = {}
+                _, _, results = observe.observe(self.env, self.event, reasons)
+                self.assertEqual(results["check"], ("unknown", "unknown"))
+                self.assertNotIn("agree", reasons["check"])
+                self.assertEqual(results["browser"], ("success", 62))
+        with TemporaryDirectory() as tmp, patch.dict(job, run_attempt=True):
+            event, summary = Path(tmp, "event"), Path(tmp, "summary")
+            event.write_text(json.dumps(self.event))
+            with patch.dict(os.environ, dict(self.env, GITHUB_EVENT_PATH=str(event),
+                                             GITHUB_STEP_SUMMARY=str(summary), GITHUB_SERVER_URL="https://github.com")):
+                observe.main()
+            self.assertIn("check: invalid positive integer. Fresh result unknown (unknown runner seconds)",
+                          summary.read_text())
+        del job["run_attempt"]
+        job["conclusion"] = "failure"
+        self.assertEqual(self.compare()[2]["check"], ("failure", 62))
+        job["started_at"] = None
+        self.assertEqual(self.compare()[2]["check"], ("failure", "unknown"))

@@ -213,11 +213,17 @@ def confirm_source(run, evidence, recorder):
             marker["conclusion"] == "success", "unconfirmed source PR association")
 
 
-def fingerprint(job, run_id, head, checkout, policy, lane):
+def check_job(job, run_id, head):
     # lanes() always queries attempts/1/jobs. Some responses omit run_attempt.
     require(positive_integer(job["run_id"]) == run_id and positive_integer(job.get("run_attempt", 1)) == 1 and
-            job["head_sha"] == head and job["status"] == "completed" and
-            job["conclusion"] == "success", "incomplete or unsuccessful job")
+            job["head_sha"] == head and job["status"] == "completed", "incomplete job identity")
+    require(job["conclusion"] in {"success", "failure", "cancelled", "timed_out", "skipped",
+                                  "neutral", "stale", "action_required", "startup_failure"},
+            "invalid job conclusion")
+
+
+def fingerprint(job, checkout, policy, lane):
+    require(job["conclusion"] == "success", "unsuccessful job")
     require(job["labels"] == [policy["runner"]], "unapproved runner")
     steps = job["steps"]
 
@@ -263,18 +269,28 @@ def verify(policy, evidence, original, jobs, current, run):
     require(timestamp(source_run["updated_at"]) < timestamp(pr["merged_at"]),
             "source completion not proven before merge")
     reasons = {}
-    for lane in jobs:
+    results = {}
+    for lane, job in jobs.items():
+        results[lane] = ("unknown", "unknown")
         try:
-            require(jobs[lane] is not None, "missing or ambiguous push job")
-            before = fingerprint(original[lane], source, head, tested, policy, lane)
-            after = fingerprint(jobs[lane], run, current, current, policy, lane)
+            require(job is not None, "missing or ambiguous push job")
+            # Keep real push failures visible even when PR evidence is missing.
+            # Never attribute a result to a different run, attempt or commit.
+            check_job(job, run, current)
+            results[lane] = (job["conclusion"], "unknown")
+            seconds = duration(job)
+            require(seconds >= 0, "invalid job duration")
+            results[lane] = (job["conclusion"], seconds)
+            check_job(original[lane], source, head)
+            before = fingerprint(original[lane], tested, policy, lane)
+            after = fingerprint(job, current, policy, lane)
             require(before == after, "measured inputs differ")
             reasons[lane] = "checkout and measured inputs agree"
         except Unavailable as error:
             reasons[lane] = str(error)
         except (KeyError, TypeError, AttributeError, ValueError):
             reasons[lane] = "missing or malformed job metadata"
-    return reasons
+    return reasons, results
 
 
 def observe(env, event, reasons=None):
@@ -339,20 +355,11 @@ def observe(env, event, reasons=None):
                 "different runner labels")
     require(record["name"] == name, "different plan, runner or source identity")
     if strict:
-        checked = verify(policy, evidence, original, jobs, current, run)
+        checked, results = verify(policy, evidence, original, jobs, current, run)
         if reasons is not None:
             reasons.update(checked)
-    results = {}
-    for key, job in jobs.items():
-        if job is None:
-            results[key] = ("unavailable", "unknown")
-            continue
-        try:
-            results[key] = (job["conclusion"], duration(job))
-        except (KeyError, TypeError, AttributeError, ValueError):
-            results[key] = ("unknown", "unknown")
-            if reasons is not None and env.get("POLICY"):
-                reasons[key] = "missing or malformed job metadata"
+    else:
+        results = {key: (job["conclusion"], duration(job)) for key, job in jobs.items()}
     return evidence, "", results
 
 
